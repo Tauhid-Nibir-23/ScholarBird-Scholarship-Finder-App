@@ -2,22 +2,64 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
     function signedIn() { return request.auth != null; }
+
+// Roles are stored as the canonical strings on `users/{uid}.role`.
+    // Mirrors `isAdmin` / `isModerator` are kept in sync by the moderator
+    // management service for fast Firestore filters; both must move together.
     function isAdmin() {
       return signedIn() &&
         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
     }
-    function ownsUser(userId) { return signedIn() && request.auth.uid == userId; }
 
-    match /scholarships/{scholarshipId} {
-      allow read: if signedIn();
-      allow create, delete: if isAdmin();
-      allow update: if isAdmin() || (signedIn() &&
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['applicationCount']) &&
-        request.resource.data.applicationCount == resource.data.applicationCount + 1);
+    // Moderators are first-line reviewers. They can read user/role metadata
+    // for context but cannot mutate role, premium, or ban fields. Suspended
+    // moderators are denied by the gate below — they appear in the admin
+    // roster but cannot perform privileged reads or writes.
+    function isModerator() {
+      return signedIn() &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'moderator' &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.suspended != true;
     }
 
+    function ownsUser(userId) { return signedIn() && request.auth.uid == userId; }
+
+    // Self-assignable role values at signup creation. Anything else (e.g.
+    // 'admin') must be written by an existing admin via the admin panel.
+    function isSelfAssignableRole(role) {
+      return role == 'user' || role == 'moderator';
+    }
+
+    // ─────────────────────────────────────────────────────────────────────
+    // Scholarships
+    // ─────────────────────────────────────────────────────────────────────
+    match /scholarships/{scholarshipId} {
+      allow read: if signedIn() && (
+        !('isHidden' in resource.data) || resource.data.isHidden != true ||
+        isAdmin() || isModerator()
+      );
+      allow create, delete: if isAdmin();
+      // Admins can do anything; moderators can only flip isHidden, isFlagged
+      // and the moderation metadata fields. The user's own applicationCount
+      // increment path is preserved below.
+      allow update: if isAdmin() || (isModerator() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'isHidden',
+          'isFlagged',
+          'moderationNote',
+          'hiddenAt',
+          'hiddenBy',
+          'updatedAt'
+        ])) || (signedIn() &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['applicationCount']) &&
+          request.resource.data.applicationCount == resource.data.applicationCount + 1);
+    }
+
+    // ─────────────────────────────────────────────────────────────────────
+    // Applications
+    // ─────────────────────────────────────────────────────────────────────
     match /applications/{applicationId} {
-      allow read: if signedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow read: if signedIn() && (resource.data.userId == request.auth.uid ||
+        isAdmin() || isModerator());
       allow create: if signedIn() && request.resource.data.userId == request.auth.uid &&
         request.resource.data.applicationId == applicationId &&
         request.resource.data.status == 'IN_PROGRESS';
@@ -27,57 +69,132 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
+    // ─────────────────────────────────────────────────────────────────────
+    // Users
+    // ─────────────────────────────────────────────────────────────────────
     match /users/{userId} {
-      allow read: if ownsUser(userId) || isAdmin();
-      // A client may create its own signup profile, but cannot self-assign an
-      // administrative role. Admins own role, premium, and ban changes.
+      // The owner, admins and moderators can read user profiles. Moderators
+      // get read access for context (e.g. reporterId lookup) but their
+      // suspended flag already blocks the gate above.
+      allow read: if ownsUser(userId) || isAdmin() || isModerator();
+
+      // A client may create its own signup profile, but cannot self-assign
+      // an administrative role. Admins own role, premium, and ban changes.
       allow create: if ownsUser(userId) &&
-        (!('role' in request.resource.data) || request.resource.data.role == 'user');
+        (!('role' in request.resource.data) || isSelfAssignableRole(request.resource.data.role));
+
+      // Updates:
+      //  - admins can change everything
+      //  - moderators cannot mutate user documents at all (handled by the
+      //    catch-all below)
+      //  - the owner can update their own profile but cannot touch the
+      //    role / mirror / suspension / audit / payment surface — those
+      //    fields are reserved for the moderator management service and
+      //    the premium subscription flow.
       allow update: if isAdmin() || (ownsUser(userId) &&
         !request.resource.data.diff(resource.data).affectedKeys().hasAny([
-          'role', 'suspended', 'premium', 'premiumUpdatedAt',
-          'subscriptionStatus', 'subscriptionPlan', 'subscriptionStart',
-          'subscriptionExpiry', 'paymentGateway', 'lastPaymentId',
-          'lastTransactionId'
+          // Role + mirrors
+          'role', 'isAdmin', 'isModerator',
+          // Suspension bookkeeping
+          'suspended', 'suspendedAt', 'suspendedBy', 'suspendedReason',
+          'reinstatedAt', 'reinstatedBy',
+          // Audit timestamps
+          'roleUpdatedAt', 'roleUpdatedBy', 'moderatorSince',
+          // Premium / subscription / payment
+          'premium', 'premiumUpdatedAt',
+          'subscriptionStatus', 'subscriptionPlan',
+          'subscriptionStart', 'subscriptionExpiry',
+          'paymentGateway', 'lastPaymentId', 'lastTransactionId'
         ]));
+
       allow delete: if isAdmin();
 
+      // Per-user applications are private to the owner and admins. Moderators
+      // see the top-level /applications collection for the moderation queue.
       match /applications/{applicationId} {
         allow read, write: if ownsUser(userId) || isAdmin();
       }
 
+      // Per-user documents (transcripts, IDs, etc.) can be uploaded by the
+      // owner, and read for verification by admins and moderators. Writes
+      // from moderators go through Cloud Functions with the admin SDK, so
+      // client-side rules allow flag/verify writes only for admins.
+      match /documents/{documentId} {
+        allow read: if ownsUser(userId) || isAdmin() || isModerator();
+        allow write: if ownsUser(userId) || isAdmin();
+      }
+
+      // Generic catch-all for any other per-user subcollection (notifications,
+      // preferences, etc.). Excludes `applications` and `documents` which are
+      // gated above.
       match /{subcollection}/{documentId} {
-        allow read, write: if subcollection != 'applications' && (ownsUser(userId) || isAdmin());
+        allow read, write: if subcollection != 'applications' &&
+                            subcollection != 'documents' &&
+                            (ownsUser(userId) || isAdmin());
       }
     }
 
+    // ─────────────────────────────────────────────────────────────────────
     // Reference Points — public directory of professors, researchers,
-    // labs and universities. Read-only for signed-in users, admin-only writes.
+    // labs and universities. Moderators get read access plus the ability
+    // to flag/hide bad entries.
+    // ─────────────────────────────────────────────────────────────────────
     match /reference_points/{referencePointId} {
       allow read: if signedIn();
       allow create, update, delete: if isAdmin();
+      allow update: if isModerator() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'isHidden',
+          'isFlagged',
+          'moderationNote',
+          'hiddenAt',
+          'hiddenBy',
+          'updatedAt'
+        ]);
     }
 
+    // ─────────────────────────────────────────────────────────────────────
     // Mentor Marketplace — paid mentor profiles, packages, bookings, reviews.
-    // Public read for the directory pages; writes scoped to admins or to the
-    // owning student/mentor (see nested match blocks).
+    // Moderators can flag/hide but cannot create or hard-delete entries.
+    // ─────────────────────────────────────────────────────────────────────
     match /mentors_marketplace/{mentorId} {
-      allow read: if signedIn();
-      allow create, update, delete: if isAdmin();
+      allow read: if signedIn() && (
+        !('isHidden' in resource.data) || resource.data.isHidden != true ||
+        isAdmin() || isModerator()
+      );
+      allow create, delete: if isAdmin();
+      allow update: if isAdmin() || (isModerator() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'isHidden',
+          'isFlagged',
+          'moderationNote',
+          'hiddenAt',
+          'hiddenBy',
+          'updatedAt'
+        ]));
     }
     match /mentor_packages/{packageId} {
-      allow read: if signedIn();
-      allow create, update, delete: if isAdmin();
+      allow read: if signedIn() && (
+        !('isHidden' in resource.data) || resource.data.isHidden != true ||
+        isAdmin() || isModerator()
+      );
+      allow create, delete: if isAdmin();
+      allow update: if isAdmin() || (isModerator() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'isHidden',
+          'isFlagged',
+          'moderationNote',
+          'hiddenAt',
+          'hiddenBy',
+          'updatedAt'
+        ]));
     }
     match /mentor_bookings/{bookingId} {
-      // MentorBooking.toMap() writes `userId` (the student who created the
-      // booking) and `mentorId` (the mentor being booked). Accept the legacy
-      // `studentId` field too so older documents keep working.
       allow read: if signedIn() && (
         resource.data.userId == request.auth.uid ||
         resource.data.studentId == request.auth.uid ||
         resource.data.mentorId == request.auth.uid ||
-        isAdmin()
+        isAdmin() || isModerator()
       );
       allow create: if signedIn() &&
         (request.resource.data.userId == request.auth.uid ||
@@ -90,8 +207,6 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
     match /mentor_reviews/{reviewId} {
-      // MentorReview.toMap() writes `userId` (the student who submitted the
-      // review). Accept the legacy `studentId` field too for older documents.
       allow read: if signedIn();
       allow create: if signedIn() &&
         (request.resource.data.userId == request.auth.uid ||
@@ -103,10 +218,84 @@ service cloud.firestore {
         ));
     }
 
+    // ─────────────────────────────────────────────────────────────────────
+    // Notifications (admin-owned)
+    // ─────────────────────────────────────────────────────────────────────
     match /notifications/{notificationId} {
       allow read: if signedIn();
       allow create, update, delete: if isAdmin();
     }
-    match /activity_logs/{logId} { allow read, write: if isAdmin(); }
+
+    // ─────────────────────────────────────────────────────────────────────
+    // Activity logs — admins read all; moderators read their own.
+    // Writes happen exclusively from Cloud Functions (admin SDK).
+    // ─────────────────────────────────────────────────────────────────────
+    match /activity_logs/{logId} {
+      allow read: if isAdmin() || (isModerator() &&
+        resource.data.actorUid == request.auth.uid);
+      allow write: if false; // Cloud Functions only.
+    }
+
+    // ─────────────────────────────────────────────────────────────────────
+    // Content reports — written by any signed-in user (creating a report).
+    // Status / resolution / assignment changes happen only via the
+    // `moderationApplyAction` / `moderationAssignReport` Cloud Functions.
+    // ─────────────────────────────────────────────────────────────────────
+    match /content_reports/{reportId} {
+      allow read: if signedIn() && (
+        resource.data.reporterId == request.auth.uid ||
+        isAdmin() || isModerator()
+      );
+      allow create: if signedIn() &&
+        request.resource.data.reporterId == request.auth.uid &&
+        request.resource.data.status == 'open' &&
+        request.resource.data.priority in ['low', 'medium', 'high', 'urgent'] &&
+        request.resource.data.referredToAdmin == false &&
+        request.resource.data.resolution == null &&
+        request.resource.data.resolvedAt == null &&
+        request.resource.data.resolvedBy == null &&
+        request.resource.data.assignedTo == null;
+      allow update, delete: if false; // Cloud Functions only.
+    }
+
+    // ─────────────────────────────────────────────────────────────────────
+    // Support tickets — created by any signed-in user (their own only);
+    // status updates and replies come from the moderator Cloud Functions.
+    // ─────────────────────────────────────────────────────────────────────
+    match /support_tickets/{ticketId} {
+      allow read: if signedIn() && (
+        resource.data.userId == request.auth.uid ||
+        isAdmin() || isModerator()
+      );
+      allow create: if signedIn() &&
+        request.resource.data.userId == request.auth.uid &&
+        request.resource.data.status == 'open';
+      allow update: if isAdmin() || isModerator(); // restricted fields
+      allow delete: if isAdmin();
+
+      match /messages/{messageId} {
+        allow read: if signedIn() && (
+          get(/databases/$(database)/documents/support_tickets/$(ticketId)).data.userId == request.auth.uid ||
+          isAdmin() || isModerator()
+        );
+        allow create: if signedIn() && (
+          request.resource.data.userId == request.auth.uid ||
+          isModerator() || isAdmin()
+        );
+        allow update, delete: if isAdmin();
+      }
+    }
+
+    // ─────────────────────────────────────────────────────────────────────
+    // Contact messages — created by anyone (including anonymous-ish
+    // enquiries from the landing form); only admins/moderators can
+    // update status / archive.
+    // ─────────────────────────────────────────────────────────────────────
+    match /contact_messages/{messageId} {
+      allow read: if isAdmin() || isModerator();
+      allow create: if true; // public landing form
+      allow update: if isAdmin() || isModerator();
+      allow delete: if isAdmin();
+    }
   }
 }

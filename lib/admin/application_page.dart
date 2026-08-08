@@ -17,6 +17,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../services/admin_cloud_functions.dart';
 import '../theme/scholarbird_theme.dart';
 import 'admin_ui.dart';
 import 'widgets/admin_badge.dart';
@@ -48,6 +49,7 @@ enum _ApplicationStatus {
 
 class _ApplicationPageState extends State<ApplicationPage> {
   final _firestore = FirebaseFirestore.instance;
+  final _functions = AdminCloudFunctions.instance;
   final _searchCtrl = TextEditingController();
 
   String _query = '';
@@ -74,41 +76,81 @@ class _ApplicationPageState extends State<ApplicationPage> {
         AdminDialogs.error(context, 'This application has no applicant id.');
       return;
     }
+    final scholarshipTitle =
+        (data['scholarshipTitle'] ?? data['title'] ?? 'this scholarship')
+            .toString();
+    final applicantMessage =
+        'Your application for $scholarshipTitle was $status.';
     try {
-      final batch = _firestore.batch();
-      batch.update(document.reference, {
-        'status': status,
-        'updatedAt': FieldValue.serverTimestamp(),
-        if (status == 'applied') 'adminAppliedAt': FieldValue.serverTimestamp(),
-      });
-      final scholarshipId = (data['scholarshipId'] ?? document.id).toString();
-      final scholarshipTitle =
-          (data['scholarshipTitle'] ?? data['title'] ?? 'this scholarship')
-              .toString();
-      batch.set(
-          _firestore
-              .collection('users')
-              .doc(uid)
-              .collection('notifications')
-              .doc(),
-          {
-            'type': 'application_status',
-            'title': 'Application status updated',
-            'body': 'Your application for $scholarshipTitle was $status.',
-            'scholarshipId': scholarshipId,
-            'applicationId': document.id,
-            'status': status,
-            'read': false,
-            'createdAt': FieldValue.serverTimestamp(),
-          });
-      await batch.commit();
+      final ok = await _functions.verifyApplication(
+        applicationId: document.id,
+        status: status,
+        applicantMessage: applicantMessage,
+        scholarshipTitle: scholarshipTitle,
+      );
+      if (!ok && mounted) {
+        // Cloud Function rejected (rare; usually ok=true on success).
+        AdminDialogs.error(context, 'Application update was not accepted.');
+        return;
+      }
       if (!mounted) return;
       AdminDialogs.success(
           context, 'Application $status and applicant notified.');
-    } catch (e) {
-      if (!mounted) return;
-      AdminDialogs.error(context, 'Update failed: $e');
+    } catch (error) {
+      // Fall back to the direct Firestore write when the function is
+      // not deployed locally or the call surfaces an unavailable error.
+      final message = error.toString();
+      final canFallback = message.contains('not-found') ||
+          message.contains('unavailable') ||
+          message.contains('internal');
+      if (!canFallback) {
+        if (mounted) AdminDialogs.error(context, 'Update failed: $error');
+        return;
+      }
+      try {
+        await _writeStatusDirect(document, status, applicantMessage,
+            scholarshipTitle: scholarshipTitle, uid: uid);
+        if (!mounted) return;
+        AdminDialogs.success(
+            context, 'Application $status and applicant notified.');
+      } catch (e) {
+        if (mounted) AdminDialogs.error(context, 'Update failed: $e');
+      }
     }
+  }
+
+  Future<void> _writeStatusDirect(
+    DocumentSnapshot<Map<String, dynamic>> document,
+    String status,
+    String applicantMessage, {
+    required String scholarshipTitle,
+    required String uid,
+  }) async {
+    final data = document.data() ?? const <String, dynamic>{};
+    final scholarshipId = (data['scholarshipId'] ?? document.id).toString();
+    final batch = _firestore.batch();
+    batch.update(document.reference, {
+      'status': status,
+      'updatedAt': FieldValue.serverTimestamp(),
+      if (status == 'applied') 'adminAppliedAt': FieldValue.serverTimestamp(),
+    });
+    batch.set(
+        _firestore
+            .collection('users')
+            .doc(uid)
+            .collection('notifications')
+            .doc(),
+        {
+          'type': 'application_status',
+          'title': 'Application status updated',
+          'body': applicantMessage,
+          'scholarshipId': scholarshipId,
+          'applicationId': document.id,
+          'status': status,
+          'read': false,
+          'createdAt': FieldValue.serverTimestamp(),
+        });
+    await batch.commit();
   }
 
   String? _uidFor(DocumentSnapshot<Map<String, dynamic>> document) {
