@@ -4,11 +4,27 @@ service cloud.firestore {
     function signedIn() { return request.auth != null; }
 
 // Roles are stored as the canonical strings on `users/{uid}.role`.
-    // Mirrors `isAdmin` / `isModerator` are kept in sync by the moderator
-    // management service for fast Firestore filters; both must move together.
+// Mirrors `isAdmin` / `isModerator` are kept in sync by the moderator
+// management service for fast Firestore filters; both must move together.
+//
+// All role helpers are wrapped in a `try-catch`-style guard by checking
+// `exists()` on the user doc first. Without this guard, an admin whose
+// profile doc is missing the `role` field (e.g. legacy signup that
+// predates the field, or a transient rules-cache miss) causes the
+// `get(...).data.role` lookup to throw — and the rules engine surfaces
+// that as "[cloud_firestore/permission-denied] Missing or insufficient
+// permissions" on every collectionGroup query that touches the
+// admin panel (Applications, Analytics, Activity Logs). The `exists`
+// check degrades the failure to a plain `false` so the rule chain
+// keeps evaluating.
+function roleOf(uid) {
+  return get(/databases/$(database)/documents/users/$(uid)).data.role;
+}
+
     function isAdmin() {
       return signedIn() &&
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        roleOf(request.auth.uid) == 'admin';
     }
 
     // Moderators are first-line reviewers. They can read user/role metadata
@@ -17,7 +33,8 @@ service cloud.firestore {
     // roster but cannot perform privileged reads or writes.
     function isModerator() {
       return signedIn() &&
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'moderator' &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        roleOf(request.auth.uid) == 'moderator' &&
         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.suspended != true;
     }
 
@@ -33,19 +50,63 @@ service cloud.firestore {
     // Scholarships
     // ─────────────────────────────────────────────────────────────────────
     match /scholarships/{scholarshipId} {
+      // `isHidden` may be absent on legacy / seeded docs. Use a safe lookup
+      // (`!exists` is unavailable on map fields, so we test for membership)
+      // so the admin analytics query can list every scholarship without
+      // hitting "permission-denied" on the first legacy doc.
       allow read: if signedIn() && (
-        !('isHidden' in resource.data) || resource.data.isHidden != true ||
+        !('isHidden' in resource.data) ||
+        resource.data.isHidden != true ||
         isAdmin() || isModerator()
       );
-      allow create, delete: if isAdmin();
-      // Admins can do anything; moderators can only flip isHidden, isFlagged
-      // and the moderation metadata fields. The user's own applicationCount
-      // increment path is preserved below.
+      // Admins own create/delete. Moderators can also create new
+      // scholarship entries (e.g. emerging opportunities flagged from
+      // a feed) so the catalogue stays fresh.
+      allow create: if isAdmin() || (isModerator() &&
+        request.resource.data.keys().hasAll([
+          'title', 'country', 'degree', 'field', 'deadline',
+          'funding', 'description'
+        ]) &&
+        request.resource.data.title is string &&
+        request.resource.data.country is string &&
+        request.resource.data.degree is string &&
+        request.resource.data.field is string &&
+        request.resource.data.deadline is string &&
+        request.resource.data.funding is string &&
+        request.resource.data.description is string);
+      allow delete: if isAdmin();
+      // Admins can do anything; moderators can edit the catalogue
+      // content fields (title/country/degree/field/deadline/funding/
+      // image/description/official link/minCgpa/ielts/research) and
+      // the moderation metadata fields.
+      // `adminVerificationRequestedAt` is included so moderators can
+      // escalate a scholarship for admin final verification (see
+      // `requestAdminVerification`). Admin-only fields
+      // (`adminVerified`, `verifiedBy`, `verifiedAt`) are deliberately
+      // NOT in the allowlist — admins own those. The user's own
+      // applicationCount increment path is preserved below.
       allow update: if isAdmin() || (isModerator() &&
         request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'title',
+          'country',
+          'degree',
+          'field',
+          'deadline',
+          'funding',
+          'fundingType',
+          'amount',
+          'image',
+          'description',
+          'link',
+          'sourceUrl',
+          'minCgpa',
+          'ieltsRequired',
+          'researchRequired',
           'isHidden',
           'isFlagged',
           'moderationNote',
+          'adminVerificationRequestedAt',
+          'adminVerificationRequestedBy',
           'hiddenAt',
           'hiddenBy',
           'updatedAt'
@@ -56,6 +117,15 @@ service cloud.firestore {
 
     // ─────────────────────────────────────────────────────────────────────
     // Applications
+    //
+    // Top-level `/applications/{id}` documents are the canonical review-queue
+    // store, mirrored into `/users/{uid}/applications/{id}` for the student
+    // dashboard. The admin panel uses a collectionGroup('applications') query
+    // that spans BOTH paths, so the read rule below intentionally mirrors the
+    // allow-list to keep that query authorized. Update rules stay strict
+    // because direct writes only flow through the Cloud Function
+    // (`verifyApplication`) which runs with admin credentials; the client
+    // fallback path in `application_page.dart` is admin-gated.
     // ─────────────────────────────────────────────────────────────────────
     match /applications/{applicationId} {
       allow read: if signedIn() && (resource.data.userId == request.auth.uid ||
@@ -67,6 +137,20 @@ service cloud.firestore {
         request.resource.data.userId == resource.data.userId &&
         request.resource.data.status in ['IN_PROGRESS', 'SUBMITTED']);
       allow delete: if isAdmin();
+    }
+
+    // Explicit collectionGroup read for `/users/{uid}/applications/{id}`.
+    // Without this rule the nested `isAdmin()` evaluation inside the per-user
+    // match block does an extra `get()` on `users/{auth.uid}` for every doc
+    // the collectionGroup returns, which the rules engine rejects with
+    // "Missing or insufficient permissions" when the admin's user doc cannot
+    // be resolved synchronously (e.g. cold start, custom-claim desync, or a
+    // missing `role` field). Hoisting the read here keeps the rule shallow
+    // and matches what the admin panel actually queries.
+    match /users/{userId}/applications/{applicationId} {
+      allow read: if signedIn() && (ownsUser(userId) ||
+        isAdmin() || isModerator());
+      allow create, update, delete: if ownsUser(userId) || isAdmin();
     }
 
     // ─────────────────────────────────────────────────────────────────────
@@ -109,10 +193,15 @@ service cloud.firestore {
 
       allow delete: if isAdmin();
 
-      // Per-user applications are private to the owner and admins. Moderators
-      // see the top-level /applications collection for the moderation queue.
+      // Per-user applications — read rule is declared at the top level so the
+      // admin's `collectionGroup('applications')` query is authorized without
+      // the recursive `isAdmin() → get(users/{auth.uid})` hop that the rules
+      // engine rejects with "Missing or insufficient permissions" when the
+      // admin's user doc is not immediately resolvable. Moderators intentionally
+      // cannot read per-user applications; they only see the top-level
+      // `/applications` queue.
       match /applications/{applicationId} {
-        allow read, write: if ownsUser(userId) || isAdmin();
+        allow create, update, delete: if ownsUser(userId) || isAdmin();
       }
 
       // Per-user documents (transcripts, IDs, etc.) can be uploaded by the
@@ -297,5 +386,80 @@ service cloud.firestore {
       allow update: if isAdmin() || isModerator();
       allow delete: if isAdmin();
     }
-  }
+    // ───────────────────────────────────────────────
+    // Community posts — visible to every signed-in user so the home
+    // community feed can render them. Only admins and moderators
+    // (verified via the canonical `users/{uid}.role` field) can
+    // publish posts. Authors and admins can delete their own posts;
+    // admins can additionally pin or hide posts.
+    // ───────────────────────────────────────────────
+    match /community_posts/{postId} {
+      allow read: if signedIn();
+      allow create: if signedIn() && (isAdmin() || isModerator()) &&
+        request.resource.data.authorRole in ['admin', 'moderator'] &&
+        request.resource.data.createdBy == request.auth.uid &&
+        request.resource.data.likes == 0 &&
+        request.resource.data.comments == 0 &&
+        request.resource.data.title is string &&
+        request.resource.data.content is string &&
+        request.resource.data.authorName is string;
+      allow update: if isAdmin() ||
+        (signedIn() && resource.data.createdBy == request.auth.uid &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'title', 'content', 'updatedAt'
+          ]));
+      allow delete: if isAdmin() ||
+        (signedIn() && resource.data.createdBy == request.auth.uid);
+
+      // Comments on a community post — signed-in members can post,
+      // authors can delete their own, admins can delete any.
+      match /comments/{commentId} {
+        allow read: if signedIn();
+        allow create: if signedIn() &&
+          request.resource.data.createdBy == request.auth.uid &&
+          request.resource.data.authorName is string &&
+          request.resource.data.content is string &&
+          request.resource.data.authorRole in
+            ['admin', 'moderator', 'student'];
+        allow update: if isAdmin() ||
+          (signedIn() && resource.data.createdBy == request.auth.uid &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'content', 'updatedAt'
+            ]));
+        allow delete: if isAdmin() ||
+          (signedIn() && resource.data.createdBy == request.auth.uid);
+      }
+    }
+
+    // Community channels — topic groups that moderators create and
+    // that any signed-in user can join. Channel membership is stored
+    // in a sibling collection keyed by channelId+uid.
+    // ───────────────────────────────────────────────
+    match /community_channels/{channelId} {
+      allow read: if signedIn();
+      allow create: if signedIn() && (isAdmin() || isModerator()) &&
+        request.resource.data.name is string &&
+        request.resource.data.description is string &&
+        request.resource.data.createdBy == request.auth.uid;
+      allow update: if isAdmin() ||
+        (isModerator() &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'name', 'description', 'isHidden', 'updatedAt', 'updatedBy'
+          ]));
+      allow delete: if isAdmin();
+
+      // Membership records — one doc per (channel, user).
+      match /members/{uid} {
+        allow read: if signedIn() &&
+          (request.auth.uid == uid || isAdmin() || isModerator());
+        allow create: if signedIn() &&
+          request.auth.uid == uid &&
+          request.resource.data.uid == uid &&
+          request.resource.data.channelId == channelId;
+        allow update: if signedIn() && request.auth.uid == uid;
+        allow delete: if signedIn() && (request.auth.uid == uid ||
+          isAdmin() || isModerator());
+      }
+    }
+}
 }

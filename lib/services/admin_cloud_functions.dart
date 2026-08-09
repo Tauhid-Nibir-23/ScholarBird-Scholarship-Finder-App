@@ -59,6 +59,10 @@ class AdminCloudFunctions {
     String? notes,
     String? applicantMessage,
     String? scholarshipTitle,
+    String? moderationNote,
+    Map<String, Map<String, String>>? moderatorDocs,
+    bool? escalatedToAdmin,
+    String? escalationNote,
   }) async {
     final result = await call('verifyApplication', parameters: {
       'applicationId': applicationId,
@@ -68,6 +72,13 @@ class AdminCloudFunctions {
         'applicantMessage': applicantMessage,
       if (scholarshipTitle != null && scholarshipTitle.isNotEmpty)
         'scholarshipTitle': scholarshipTitle,
+      if (moderationNote != null && moderationNote.isNotEmpty)
+        'moderationNote': moderationNote,
+      if (moderatorDocs != null && moderatorDocs.isNotEmpty)
+        'moderatorDocs': moderatorDocs,
+      if (escalatedToAdmin == true) 'escalatedToAdmin': true,
+      if (escalationNote != null && escalationNote.isNotEmpty)
+        'escalationNote': escalationNote,
     });
     return result['ok'] == true;
   }
@@ -124,5 +135,48 @@ class AdminCloudFunctions {
       'userId': userId,
     });
     return result['ok'] == true;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Admin snapshot helper
+  // ---------------------------------------------------------------------------
+
+  /// Fetches a deduplicated snapshot of every scholarship application in
+  /// the system. Bypasses Firestore rule limitations (collectionGroup +
+  /// recursive `get()` and `/users` LIST + recursive `get()`) by running
+  /// the read on the Admin SDK inside a Cloud Function. Returns the raw
+  /// `{ id, data, source, ownerUid }` entries from `adminListApplications`
+  /// so the caller can map them into `QueryDocumentSnapshot`s.
+  Future<List<Map<String, dynamic>>> listAllApplications() async {
+    final result = await call('adminListApplications');
+    final raw = result['applications'];
+    if (raw is! List) return const <Map<String, dynamic>>[];
+    return raw
+        .whereType<Map>()
+        .map((entry) => Map<String, dynamic>.from(entry))
+        .toList(growable: false);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Moderator-initiated application submission (apply on behalf of applicant)
+  // ---------------------------------------------------------------------------
+
+  /// Calls the `moderatorApplyForApplicant` Cloud Function so a moderator or
+  /// admin can submit a scholarship application on behalf of a user. The
+  /// privileged write happens under the Admin SDK; the moderator just needs
+  /// to provide the applicant's uid and the scholarship id.
+  ///
+  /// Returns the `{ applicationId, created, submittedByModerator }` payload
+  /// from the Cloud Function. When `created` is `false` an application with
+  /// that id already existed and the caller should not re-attempt.
+  Future<Map<String, dynamic>> moderatorApplyForApplicant({
+    required String applicantUid,
+    required String scholarshipId,
+  }) async {
+    final result = await call('moderatorApplyForApplicant', parameters: {
+      'applicantUid': applicantUid,
+      'scholarshipId': scholarshipId,
+    });
+    return result;
   }
 }

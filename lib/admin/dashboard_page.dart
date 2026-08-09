@@ -108,7 +108,7 @@ class _DashboardStats extends StatelessWidget {
         builder: (context, scholarshipsSnap) =>
             StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
           stream: FirebaseFirestore.instance
-              .collectionGroup('applications')
+              .collection('applications')
               .snapshots(),
           builder: (context, applicationsSnap) {
             final users = usersSnap.data?.docs ?? const [];
@@ -401,7 +401,7 @@ class _RecentApplications extends StatelessWidget {
   Widget build(BuildContext context) {
     return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
       stream: FirebaseFirestore.instance
-          .collectionGroup('applications')
+          .collection('applications')
           .snapshots(),
       builder: (context, snapshot) {
         if (snapshot.hasError) {

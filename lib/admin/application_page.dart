@@ -17,6 +17,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../services/admin_applications_stream.dart';
 import '../services/admin_cloud_functions.dart';
 import '../theme/scholarbird_theme.dart';
 import 'admin_ui.dart';
@@ -355,11 +356,13 @@ class _ApplicationPageState extends State<ApplicationPage> {
     return Scaffold(
       backgroundColor:
           isDark ? Theme.of(context).colorScheme.surface : Colors.white,
-      body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+      body: StreamBuilder<AdminApplicationsSnapshot>(
         // The page sorts client-side. Avoiding orderBy here prevents a
         // collection-group index requirement and includes old submissions
-        // that did not persist `appliedAt`.
-        stream: _firestore.collectionGroup('applications').snapshots(),
+        // that did not persist `appliedAt`. The helper transparently
+        // falls back to a merged top-level + per-user read if the
+        // collectionGroup query is rejected with permission-denied.
+        stream: adminApplicationsStream(firestore: _firestore),
         builder: (context, snapshot) {
           if (snapshot.hasError) {
             return Center(

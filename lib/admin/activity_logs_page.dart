@@ -7,6 +7,14 @@
 ///
 /// The widget renders gracefully even when no logs exist yet, so it can
 /// ship alongside Phase C without requiring an existing log collection.
+///
+/// Note: sorting is done in Dart rather than via `orderBy('createdAt')` on
+/// the Firestore query. Older or hand-written entries may have a
+/// `createdAt` value of a different type (or no value at all), which
+/// causes `cloud_firestore` (11.9.x) to throw
+/// `INTERNAL ASSERTION FAILED: Unexpected state` when the SDK tries to
+/// compare bounding values of mixed types. Sorting in the app avoids that
+/// edge case and is plenty fast for the 100-entry cap we display.
 library;
 
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -18,6 +26,21 @@ import 'widgets/admin_section.dart';
 
 class ActivityLogsPage extends StatelessWidget {
   const ActivityLogsPage({super.key});
+
+  /// Compares two document `createdAt` values for descending sort.
+  ///
+  /// Returns 0 when both values resolve to the same instant, -1 when [a]
+  /// is newer than [b], and 1 otherwise. Entries with a missing or
+  /// non-`Timestamp` value are sorted to the end so they don't crash the
+  /// comparator or shadow more recent entries.
+  static int _compareTimestampsDesc(dynamic a, dynamic b) {
+    final DateTime? aDate = a is Timestamp ? a.toDate() : null;
+    final DateTime? bDate = b is Timestamp ? b.toDate() : null;
+    if (aDate == null && bDate == null) return 0;
+    if (aDate == null) return 1;
+    if (bDate == null) return -1;
+    return bDate.compareTo(aDate);
+  }
 
   @override
   Widget build(BuildContext context) => SingleChildScrollView(
@@ -39,7 +62,6 @@ class ActivityLogsPage extends StatelessWidget {
                 child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
                   stream: FirebaseFirestore.instance
                       .collection('activity_logs')
-                      .orderBy('createdAt', descending: true)
                       .limit(100)
                       .snapshots(),
                   builder: (context, snapshot) {
@@ -58,13 +80,17 @@ class ActivityLogsPage extends StatelessWidget {
                         child: Center(child: CircularProgressIndicator()),
                       );
                     }
-                    final docs = snapshot.data?.docs ?? const [];
+                    final docs = (snapshot.data?.docs ?? const [])
+                        .toList()
+                      ..sort((a, b) =>
+                          _compareTimestampsDesc(b.data()['createdAt'],
+                              a.data()['createdAt']));
                     if (docs.isEmpty) {
                       return const AdminEmptyState(
                         icon: Icons.notes_outlined,
                         title: 'No activity logs yet',
                         message:
-                            'Admin actions will appear here as soon as the activity_logs collection receives its first entry.',
+                            'Admin actions (verifying applications, suspending users, publishing community posts, etc.) will appear here as soon as a Cloud Function writes the first entry. Logs are written exclusively from Cloud Functions — clients cannot add entries directly.',
                       );
                     }
                     return Column(

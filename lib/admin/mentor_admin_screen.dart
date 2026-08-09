@@ -52,40 +52,6 @@ class _MentorAdminScreenState extends State<MentorAdminScreen> {
     super.dispose();
   }
 
-  bool get _hasActiveFilters => _department != MentorDepartment.all;
-
-  void _clearFilters() => setState(() => _department = MentorDepartment.all);
-
-  Future<void> _showFilters() => showModalBottomSheet<void>(
-        context: context,
-        backgroundColor: Colors.transparent,
-        builder: (sheetContext) => SafeArea(
-          child: Container(
-            padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
-            decoration: const BoxDecoration(color: Colors.white, borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
-            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Center(child: Container(width: 42, height: 4, decoration: BoxDecoration(color: const Color(0xFFD7DDEA), borderRadius: BorderRadius.circular(99)))),
-              const SizedBox(height: 18),
-              Row(children: [
-                const Icon(Icons.tune_rounded, color: AdminPalette.primary),
-                const SizedBox(width: 10),
-                const Expanded(child: Text('Filter mentors', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800))),
-                TextButton(onPressed: _clearFilters, child: const Text('Reset')),
-              ]),
-              const SizedBox(height: 12),
-              AdminFilterBar<MentorDepartment>(
-                options: [for (final d in MentorDepartment.values) if (d != MentorDepartment.all) AdminFilterOption(d, d.label, icon: Icons.label_outline)],
-                selected: _department == MentorDepartment.all ? <MentorDepartment>{} : {_department},
-                singleSelect: true,
-                onChanged: (value) => setState(() => _department = value.isEmpty ? MentorDepartment.all : value.first),
-              ),
-              const SizedBox(height: 18),
-              SizedBox(width: double.infinity, child: FilledButton(onPressed: () => Navigator.of(sheetContext).pop(), child: const Text('Show results'))),
-            ]),
-          ),
-        ),
-      );
-
   Future<void> _openForm(BuildContext context, {Mentor? mentor}) {
     return Navigator.of(context).push(
       MaterialPageRoute<void>(

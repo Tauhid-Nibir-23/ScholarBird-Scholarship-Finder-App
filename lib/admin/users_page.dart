@@ -21,6 +21,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../theme/scholarbird_theme.dart';
+import '../services/user_role.dart';
 import 'admin_ui.dart';
 import 'widgets/admin_badge.dart';
 import 'widgets/admin_data_table.dart';
@@ -196,11 +197,41 @@ class _UsersPageState extends State<UsersPage> {
   }
 
   Future<void> _toggleAdmin(DocumentSnapshot<Map<String, dynamic>> document) async {
-    final role = document.data()?['role']?.toString();
-    final next = role == 'admin' ? 'user' : 'admin';
+    final current = UserRoleValues.fromValue(document.data()?['role']) ??
+        UserRole.student;
+    // Cycle: student -> moderator -> admin -> student. Admins can
+    // always demote a moderator back to student via the dedicated
+    // Moderator Management page if a finer-grained choice is needed.
+    final UserRole next;
+    switch (current) {
+      case UserRole.student:
+        next = UserRole.moderator;
+        break;
+      case UserRole.moderator:
+        next = UserRole.admin;
+        break;
+      case UserRole.admin:
+        next = UserRole.student;
+        break;
+    }
+    final isModerator = next == UserRole.moderator;
+    final isAdmin = next == UserRole.admin;
     try {
-      await document.reference.update({'role': next, 'roleUpdatedAt': FieldValue.serverTimestamp()});
-      if (mounted) AdminDialogs.success(context, next == 'admin' ? 'Admin access granted' : 'Admin access removed');
+      await document.reference.update({
+        'role': next.value,
+        'isModerator': isModerator,
+        'isAdmin': isAdmin,
+        'roleUpdatedAt': FieldValue.serverTimestamp(),
+        if (isModerator) 'moderatorSince': FieldValue.serverTimestamp(),
+      });
+      if (mounted) {
+        final label = switch (next) {
+          UserRole.admin => 'Admin access granted',
+          UserRole.moderator => 'Promoted to moderator',
+          UserRole.student => 'Demoted to regular user',
+        };
+        AdminDialogs.success(context, label);
+      }
     } catch (e) {
       if (mounted) AdminDialogs.error(context, 'Role update failed: $e');
     }

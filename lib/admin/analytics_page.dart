@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 
+import '../services/admin_applications_stream.dart';
 import 'admin_ui.dart';
 
 class AnalyticsPage extends StatelessWidget {
@@ -17,15 +18,43 @@ class AnalyticsPage extends StatelessWidget {
           stream:
               FirebaseFirestore.instance.collection('scholarships').snapshots(),
           builder: (context, scholarshipsSnapshot) =>
-              StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-            stream: FirebaseFirestore.instance
-                .collectionGroup('applications')
-                .snapshots(),
+              StreamBuilder<AdminApplicationsSnapshot>(
+            // The helper transparently falls back to a merged top-level
+            // + per-user read if the collectionGroup query is rejected
+            // with permission-denied (which would otherwise render the
+            // whole page as an error).
+            stream: adminApplicationsStream(),
             builder: (context, applicationsSnapshot) {
               if (usersSnapshot.hasError ||
                   scholarshipsSnapshot.hasError ||
                   applicationsSnapshot.hasError) {
-                return const Center(child: Text('Unable to load analytics.'));
+                final firstError = usersSnapshot.error ??
+                    scholarshipsSnapshot.error ??
+                    applicationsSnapshot.error;
+                return Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.error_outline,
+                            size: 48, color: Color(0xFFDC2626)),
+                        const SizedBox(height: 12),
+                        const Text(
+                          'Unable to load analytics.',
+                          style: TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          firstError.toString(),
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                              color: Color(0xFF6B7280), fontSize: 12),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
               }
               if (usersSnapshot.connectionState == ConnectionState.waiting ||
                   scholarshipsSnapshot.connectionState ==
@@ -37,7 +66,8 @@ class AnalyticsPage extends StatelessWidget {
 
               final users = usersSnapshot.data?.docs ?? [];
               final scholarships = scholarshipsSnapshot.data?.docs ?? [];
-              final applications = applicationsSnapshot.data?.docs ?? [];
+              final applications =
+                  applicationsSnapshot.data?.docs ?? const <QueryDocumentSnapshot<Map<String, dynamic>>>[];
               final statusCounts = <String, int>{
                 'pending': 0,
                 'applied': 0,

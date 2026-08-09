@@ -1,6 +1,8 @@
 /// Resolves the first route after authentication based on the stored user role.
 import 'package:cloud_firestore/cloud_firestore.dart';
 
+import 'user_role.dart';
+
 /// Reads the signed-in user's role and maps it to the correct landing route.
 class RoleNavigation {
   const RoleNavigation._();
@@ -10,10 +12,15 @@ class RoleNavigation {
     try {
       final userDocument =
           await FirebaseFirestore.instance.collection('users').doc(uid).get();
-      final userData = userDocument.data();
-
-      if (userData?['role'] == 'admin') {
-        return '/admin';
+      final role = UserRoleValues.fromValue(userDocument.data()?['role']);
+      switch (role) {
+        case UserRole.admin:
+          return '/admin';
+        case UserRole.moderator:
+          return '/moderator';
+        case UserRole.student:
+        case null:
+          return '/home';
       }
     } catch (e) {
       // Do not grant access on an unreadable profile. The caller safely

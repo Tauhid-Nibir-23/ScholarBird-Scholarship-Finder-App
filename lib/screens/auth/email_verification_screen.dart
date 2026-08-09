@@ -22,6 +22,7 @@ class EmailVerificationScreen extends StatefulWidget {
   const EmailVerificationScreen({
     required this.email,
     required this.reason,
+    this.initialMessage,
     super.key,
   });
 
@@ -31,15 +32,26 @@ class EmailVerificationScreen extends StatefulWidget {
   /// Whether we got here right after signup or after a login attempt.
   final EmailVerificationReason reason;
 
+  /// Optional banner message to show immediately on first build. Used by the
+  /// signup flow to surface whether the verification email was successfully
+  /// sent on first attempt (so the user immediately knows whether to expect
+  /// it in their inbox, or whether they need to use the "Resend" button).
+  final String? initialMessage;
+
   /// Convenience push helper to keep call sites readable.
   static Future<T?> push<T>(
     BuildContext context, {
     required String email,
     required EmailVerificationReason reason,
+    String? initialMessage,
   }) =>
       Navigator.of(context).pushNamed(
         '/verify-email',
-        arguments: EmailVerificationScreenArgs(email: email, reason: reason),
+        arguments: EmailVerificationScreenArgs(
+          email: email,
+          reason: reason,
+          initialMessage: initialMessage,
+        ),
       );
 
   @override
@@ -52,6 +64,24 @@ class _EmailVerificationScreenState extends State<EmailVerificationScreen> {
   bool _isBusy = false;
   String? _infoMessage;
   String? _errorMessage;
+
+  @override
+  void initState() {
+    super.initState();
+    // Surface the message from the caller (typically the signup flow) so the
+    // user immediately knows whether the verification email was actually
+    // sent on the first attempt.
+    final initial = widget.initialMessage;
+    if (initial != null && initial.isNotEmpty) {
+      // Treat any message starting with the success prefix as the info
+      // banner; otherwise surface it as an error so the user can act on it.
+      if (initial.startsWith('OK:')) {
+        _infoMessage = initial.substring(3).trim();
+      } else {
+        _errorMessage = initial;
+      }
+    }
+  }
 
   @override
   void dispose() {
@@ -86,14 +116,31 @@ class _EmailVerificationScreenState extends State<EmailVerificationScreen> {
     final result = await _service.sendVerificationEmail();
 
     if (!mounted) return;
+
+    if (result.success) {
+      setState(() {
+        _isBusy = false;
+        _infoMessage =
+            'A new verification email has been sent to ${widget.email}. '
+            'If it doesn\'t arrive within a few minutes, check your spam '
+            'folder or confirm the address is correct.';
+      });
+      return;
+    }
+
+    // If the session is too old to resend, sign out and bounce back to
+    // login so the user can refresh their credentials.
+    final message = result.message ?? '';
+    if (message.toLowerCase().contains('requires-recent-login')) {
+      await FirebaseAuth.instance.signOut();
+      if (!mounted) return;
+      Navigator.of(context).pushNamedAndRemoveUntil('/login', (_) => false);
+      return;
+    }
+
     setState(() {
       _isBusy = false;
-      if (result.success) {
-        _infoMessage =
-            'A new verification email has been sent to ${widget.email}.';
-      } else {
-        _errorMessage = result.message;
-      }
+      _errorMessage = message;
     });
   }
 
@@ -127,10 +174,25 @@ class _EmailVerificationScreenState extends State<EmailVerificationScreen> {
       }
 
       setState(() {
-        _errorMessage = 'Email is still not verified.';
+        _errorMessage = 'Email is still not verified. Please check your '
+            'inbox (and spam folder) and tap "Resend Email" if needed.';
       });
     } catch (e) {
       if (!mounted) return;
+
+      // `requires-recent-login` means the cached credential has expired.
+      // Sign the user out and drop them back to login so they can re-enter
+      // their password and refresh the session.
+      if (e.toString().toLowerCase().contains('requires-recent-login')) {
+        await FirebaseAuth.instance.signOut();
+        if (!mounted) return;
+        Navigator.of(context).pushNamedAndRemoveUntil(
+          '/login',
+          (_) => false,
+        );
+        return;
+      }
+
       setState(() {
         _errorMessage = _verificationErrorMessage(e);
       });
@@ -414,10 +476,17 @@ class EmailVerificationScreenArgs {
   const EmailVerificationScreenArgs({
     required this.email,
     required this.reason,
+    this.initialMessage,
   });
 
   final String email;
   final EmailVerificationReason reason;
+
+  /// Optional message rendered on the verify screen on first build. A
+  /// value prefixed with "OK:" is shown as a success banner; anything
+  /// else is shown as an error so the user can act on it (e.g. tap
+  /// "Resend Email").
+  final String? initialMessage;
 }
 
 /// Pill-shaped banner for success/error feedback.

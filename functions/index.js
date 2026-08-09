@@ -428,6 +428,27 @@ exports.verifyApplication = onCall(async (request) => {
     .slice(0, 1000);
   const scholarshipTitle = asString(request.data?.scholarshipTitle).trim();
 
+  // Optional moderator-side metadata. When the moderator only wants to
+  // stamp a note or escalation without changing the user-visible status,
+  // they pass one of these alongside the existing status so the
+  // function can persist the data atomically.
+  const moderatorDocsRaw = request.data?.moderatorDocs;
+  const moderatorDocs = moderatorDocsRaw && typeof moderatorDocsRaw === 'object'
+    ? Object.fromEntries(
+        Object.entries(moderatorDocsRaw)
+          .filter(([key, value]) => /^[\w-]+$/.test(key) && value && typeof value === 'object')
+          .map(([key, value]) => [key, {
+            status: asString(value.status).slice(0, 32),
+            note: asString(value.note).slice(0, 1000),
+            reviewedBy: uid,
+            reviewedAt: FieldValue.serverTimestamp(),
+          }]),
+      )
+    : null;
+  const moderationNote = asString(request.data?.moderationNote).slice(0, 2000);
+  const escalatedToAdmin = request.data?.escalatedToAdmin === true;
+  const escalationNote = asString(request.data?.escalationNote).slice(0, 1000);
+
   const topRef = db.collection('applications').doc(applicationId);
   const result = await db.runTransaction(async (tx) => {
     const snap = await tx.get(topRef);
@@ -452,6 +473,20 @@ exports.verifyApplication = onCall(async (request) => {
       updates.decidedAt = FieldValue.serverTimestamp();
     }
     if (notes) updates.reviewerNotes = notes;
+    if (moderationNote) {
+      updates.moderationNote = moderationNote;
+      updates.moderationNoteBy = uid;
+      updates.moderationNoteAt = FieldValue.serverTimestamp();
+    }
+    if (moderatorDocs) {
+      updates.moderatorDocs = moderatorDocs;
+    }
+    if (escalatedToAdmin) {
+      updates.escalatedToAdmin = true;
+      updates.escalatedBy = uid;
+      updates.escalatedAt = FieldValue.serverTimestamp();
+      if (escalationNote) updates.escalationNote = escalationNote;
+    }
     tx.update(topRef, updates);
 
     // Mirror to the per-user subcollection so the student sees the change.
@@ -464,7 +499,11 @@ exports.verifyApplication = onCall(async (request) => {
   });
 
   // Push an in-app notification to the applicant outside the transaction.
-  if (result.applicantUid) {
+  // Suppress notifications when the moderator only stamped a note —
+  // that's a workspace-to-workspace update, not a status change.
+  const isVisibleStatusChange = ['accepted', 'rejected', 'awarded', 'applied']
+    .includes(status);
+  if (result.applicantUid && isVisibleStatusChange) {
     const title = scholarshipTitle || asString(result.before.scholarshipTitle) ||
       'your scholarship';
     await db.collection('users').doc(result.applicantUid)
@@ -492,6 +531,11 @@ exports.verifyApplication = onCall(async (request) => {
     beforeStatus: result.before.status || null,
     afterStatus: status,
     notes: notes || null,
+    moderationNote: moderationNote || null,
+    escalatedToAdmin: escalatedToAdmin || null,
+    moderatorDocs: moderatorDocs
+      ? Object.keys(moderatorDocs).join(',')
+      : null,
   });
 
   return { ok: true, applicationId, status };
@@ -693,5 +737,246 @@ exports.reinstateUser = onCall(async (request) => {
   });
 
   return { ok: true, userId, suspended: false };
+});
+
+// ----------------------------------------------------------------------------
+// Admin helper: list every scholarship application across all users.
+//
+// The admin Applications page cannot reliably fetch this client-side. Two
+// rule constraints block every reasonable strategy:
+//   * `/users/{userId}` LIST invokes `isAdmin()` → `get(/users/{auth.uid})`
+//     per matching document, which the rules engine rejects with
+//     "Missing or insufficient permissions" for LIST queries the same way
+//     it does for collectionGroup queries.
+//   * The per-user `/users/{userId}/applications/{id}` rule has the same
+//     `get()`-during-query problem when read via collectionGroup.
+//
+// The function bypasses both problems by running with the Admin SDK: it
+// reads the full `/applications` collection AND every
+// `/users/{uid}/applications` mirror, deduplicates by document id (the
+// top-level doc wins on collisions because it carries the canonical
+// review-queue fields), and returns the merged payload to the admin
+// client. The result is intentionally a snapshot rather than a stream so
+// the client can fall back to it once when its own listeners fail, then
+// resume normal Firestore listeners afterwards.
+// ----------------------------------------------------------------------------
+exports.adminListApplications = onCall(async (request) => {
+  const { uid, role } = await assertAdmin(request);
+
+  const applicationsSnap = await db.collection('applications').get();
+  const usersSnap = await db.collection('users').get();
+
+  const mirrorDocs = [];
+  await Promise.all(usersSnap.docs.map(async (userDoc) => {
+    const mirrorSnap = await userDoc.ref.collection('applications').get();
+    for (const mirror of mirrorSnap.docs) {
+      mirrorDocs.push({ id: mirror.id, ownerUid: userDoc.id, data: mirror.data() });
+    }
+  }));
+
+  // -----------------------------------------------------------------
+  // Backfill missing top-level entries from per-user mirrors.
+  //
+  // Legacy applications were written ONLY to
+  // `/users/{uid}/applications/{id}` and never reached the canonical
+  // `/applications/{id}` review queue. The admin panel's live
+  // `collection('applications')` subscription therefore never sees
+  // them, and the rules engine blocks the obvious client-side
+  // collectionGroup / LIST fallbacks.
+  //
+  // To permanently close the gap, copy every mirror entry that does
+  // not yet have a top-level counterpart up to the canonical queue
+  // so the live Firestore subscription can pick it up. The merge
+  // step below marks these as `source: 'backfill'` so the admin UI
+  // can distinguish them, but functionally they are first-class
+  // applications from the live subscription's perspective after the
+  // first invocation.
+  // -----------------------------------------------------------------
+  const topLevelIds = new Set(applicationsSnap.docs.map((doc) => doc.id));
+  const backfilled = [];
+  for (const mirror of mirrorDocs) {
+    if (topLevelIds.has(mirror.id)) continue;
+    const existing = mirror.data || {};
+    const backfillData = {
+      ...existing,
+      userId: existing.userId || mirror.ownerUid,
+      applicationId: existing.applicationId || mirror.id,
+      ownerUid: mirror.ownerUid,
+      mirroredFrom: 'adminListApplications',
+      backfilledAt: FieldValue.serverTimestamp(),
+    };
+    await db.collection('applications').doc(mirror.id).set(backfillData);
+    backfilled.push(mirror.id);
+  }
+
+  // Re-read top-level to capture the backfilled docs in the response.
+  const refreshedTop = await db.collection('applications').get();
+  const topLevel = refreshedTop.docs.map((doc) => ({
+    id: doc.id,
+    data: doc.data(),
+    source: backfilled.includes(doc.id) ? 'backfill' : 'topLevel',
+  }));
+
+  // Deduplicate by id; top-level wins.
+  const byId = new Map();
+  for (const mirror of mirrorDocs) {
+    if (topLevelIds.has(mirror.id) || backfilled.includes(mirror.id)) continue;
+    byId.set(mirror.id, {
+      id: mirror.id,
+      data: mirror.data,
+      ownerUid: mirror.ownerUid,
+      source: 'mirror',
+    });
+  }
+  for (const top of topLevel) {
+    byId.set(top.id, {
+      id: top.id,
+      data: top.data,
+      source: top.source,
+    });
+  }
+
+  return {
+    ok: true,
+    requestedBy: uid,
+    role,
+    count: byId.size,
+    backfilledCount: backfilled.length,
+    applications: Array.from(byId.values()),
+  };
+});
+
+// ---------------------------------------------------------------------------
+// Moderator-initiated application submission.
+//
+// Mirrors `startScholarshipTracking` so the canonical record shape is
+// identical, but is callable by moderators/admins acting on behalf of an
+// applicant (for example, when the applicant cannot start the application
+// themselves from the device). The privileged write happens under the
+// admin SDK so the firestore rules do not need to be relaxed to grant
+// moderators direct write access to /applications.
+// ---------------------------------------------------------------------------
+exports.moderatorApplyForApplicant = onCall(async (request) => {
+  const { uid } = await assertModerator(request);
+  const applicantUid = asString(request.data?.applicantUid).trim();
+  const scholarshipId = asString(request.data?.scholarshipId).trim();
+  if (!applicantUid) {
+    throw new HttpsError('invalid-argument', 'applicantUid is required.');
+  }
+  if (!scholarshipId) {
+    throw new HttpsError('invalid-argument', 'scholarshipId is required.');
+  }
+
+  const applicantRef = db.collection('users').doc(applicantUid);
+  const scholarshipRef = db.collection('scholarships').doc(scholarshipId);
+  const [applicantSnapshot, scholarshipSnapshot, documentsSnapshot] = await Promise.all([
+    applicantRef.get(),
+    scholarshipRef.get(),
+    applicantRef.collection('documents').get(),
+  ]);
+  if (!applicantSnapshot.exists) {
+    throw new HttpsError('not-found', 'Applicant not found.');
+  }
+  if (!scholarshipSnapshot.exists) {
+    throw new HttpsError('not-found', 'Scholarship not found.');
+  }
+  const profile = applicantSnapshot.data() || {};
+  const documents = Object.fromEntries(
+    documentsSnapshot.docs.map((doc) => [doc.id, doc.data()]),
+  );
+  const scholarship = scholarshipSnapshot.data() || {};
+
+  const applicationId = `${applicantUid}_${scholarshipId}`;
+  const applicationRef = db.collection('applications').doc(applicationId);
+  const userApplicationRef = applicantRef
+    .collection('applications')
+    .doc(applicationId);
+
+  const outcome = await db.runTransaction(async (transaction) => {
+    if ((await transaction.get(applicationRef)).exists) {
+      return { created: false };
+    }
+    const checklist = Object.fromEntries(
+      [
+        'passport',
+        'cv',
+        'sop',
+        'recommendationLetter',
+        'transcript',
+        'ielts',
+        'researchProposal',
+      ].map((id) => [id, false]),
+    );
+    const record = {
+      applicationId,
+      userId: applicantUid,
+      scholarshipId,
+      scholarshipTitle: String(scholarship.title || ''),
+      university: String(scholarship.university || ''),
+      country: String(scholarship.country || ''),
+      deadline: scholarship.deadline || null,
+      status: 'SUBMITTED',
+      currentStep: 0,
+      progress: 0,
+      checklist,
+      appliedDate: FieldValue.serverTimestamp(),
+      lastUpdated: FieldValue.serverTimestamp(),
+      submittedByModerator: uid,
+      submittedByModeratorAt: FieldValue.serverTimestamp(),
+      notes: '',
+      adminNotes: '',
+      reviewedBy: null,
+      reviewedAt: null,
+      profileSnapshot: profile,
+      documentsSnapshot: documents,
+      title: String(scholarship.title || ''),
+      degree: String(scholarship.degree || ''),
+      image: String(scholarship.image || ''),
+    };
+    transaction.set(applicationRef, record);
+    transaction.set(userApplicationRef, record);
+    transaction.update(scholarshipRef, {
+      applicationCount: FieldValue.increment(1),
+    });
+    return { created: true };
+  });
+
+  // Audit log so we have a clear paper trail of the moderator action.
+  await writeActivityLog({
+    source: 'moderator',
+    actorUid: uid,
+    actorRole: 'moderator',
+    action: 'moderatorApplyForApplicant',
+    targetType: 'application',
+    targetId: applicationId,
+    applicantUid,
+    scholarshipId,
+    scholarshipTitle: String(scholarship.title || ''),
+    created: outcome.created,
+  });
+
+  // Notify the applicant so they know a moderator submitted on their behalf.
+  if (outcome.created) {
+    await db.collection('users').doc(applicantUid)
+      .collection('notifications').add({
+        type: 'application_submitted',
+        title: 'Application submitted',
+        body:
+          `A moderator submitted an application for ${scholarship.title} ` +
+          'on your behalf.',
+        scholarshipId,
+        applicationId,
+        status: 'SUBMITTED',
+        read: false,
+        createdAt: FieldValue.serverTimestamp(),
+      });
+  }
+
+  return {
+    applicationId,
+    ok: true,
+    created: outcome.created,
+    submittedByModerator: uid,
+  };
 });
 

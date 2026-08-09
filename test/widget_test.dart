@@ -1,44 +1,79 @@
 // ScholarBird Widget Tests
 //
-// To perform an interaction with a widget in your test, use the WidgetTester
-// utility in the flutter_test package. For example, you can send tap and scroll
-// gestures. You can also use WidgetTester to find child widgets in the widget
-// tree, read text, and verify that the values of widget properties are correct.
+// Verifies the role-aware authentication entry screen renders the
+// expected role chooser before the user picks a sign-in path.
+//
+// The ScholarBird app boots through Firebase + Supabase init code paths
+// that are not relevant here, so these tests mount the LoginScreen
+// directly under a bare MaterialApp. The full app boot is exercised
+// by integration tests on the device.
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:ScholarBird/main.dart';
+import 'package:ScholarBird/screens/auth/login_screen.dart';
+
+/// Mounts the login screen inside a minimal MaterialApp so the role
+/// chooser can be tested in isolation from the rest of the app boot.
+Future<void> _pumpLogin(WidgetTester tester) async {
+  await tester.pumpWidget(
+    const MaterialApp(
+      home: LoginScreen(),
+    ),
+  );
+  await tester.pumpAndSettle();
+}
 
 void main() {
-  testWidgets('ScholarBird app launches with LoginScreen',
+  testWidgets('Login screen shows role chooser with three role tiles',
       (WidgetTester tester) async {
-    // Build our app and trigger a frame.
-    await tester.pumpWidget(const ScholarBirdApp());
+    await _pumpLogin(tester);
 
-    // Verify that the login screen is displayed
-    expect(find.text('ScholarBird'), findsWidgets);
-    expect(find.text('Welcome Back'), findsOneWidget);
+    expect(find.text('Student'), findsWidgets);
+    expect(find.text('Moderator'), findsWidgets);
+    expect(find.text('Admin'), findsWidgets);
+  });
+
+  testWidgets('Tapping Student reveals the student login form',
+      (WidgetTester tester) async {
+    await _pumpLogin(tester);
+
+    final studentTiles = find.text('Student');
+    expect(studentTiles, findsWidgets);
+    await tester.tap(studentTiles.first);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Sign in as Student'), findsOneWidget);
+    expect(find.text('Email Address'), findsOneWidget);
+    expect(find.text('Password'), findsOneWidget);
+    expect(find.text('Login'), findsOneWidget);
+  });
+
+  testWidgets('Tapping Moderator reveals the moderator login form',
+      (WidgetTester tester) async {
+    await _pumpLogin(tester);
+
+    final moderatorTiles = find.text('Moderator');
+    expect(moderatorTiles, findsWidgets);
+    await tester.tap(moderatorTiles.first);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Sign in as Moderator'), findsOneWidget);
     expect(find.text('Email Address'), findsOneWidget);
     expect(find.text('Password'), findsOneWidget);
   });
 
-  testWidgets('Login button is visible and tappable',
+  testWidgets('Tapping Admin reveals the admin login form',
       (WidgetTester tester) async {
-    await tester.pumpWidget(const ScholarBirdApp());
+    await _pumpLogin(tester);
 
-    // Verify login button exists
-    expect(find.text('Login'), findsOneWidget);
+    final adminTiles = find.text('Admin');
+    expect(adminTiles, findsWidgets);
+    await tester.tap(adminTiles.first);
+    await tester.pumpAndSettle();
 
-    // Verify it's an ElevatedButton
-    expect(find.byType(ElevatedButton), findsWidgets);
-  });
-
-  testWidgets('SignUp link is visible on login screen',
-      (WidgetTester tester) async {
-    await tester.pumpWidget(const ScholarBirdApp());
-
-    // Verify SignUp text exists
-    expect(find.text('Sign Up'), findsOneWidget);
+    expect(find.text('Sign in as Admin'), findsOneWidget);
+    expect(find.text('Email Address'), findsOneWidget);
+    expect(find.text('Password'), findsOneWidget);
   });
 }

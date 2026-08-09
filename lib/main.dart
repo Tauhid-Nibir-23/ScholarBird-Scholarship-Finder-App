@@ -21,6 +21,7 @@ import 'screens/auth/onboarding_screen.dart';
 import 'screens/auth/signup_screen.dart';
 import 'screens/auth/splash_screen.dart';
 import 'screens/home/home_screen.dart';
+import 'moderator/moderator_shell.dart';
 import 'services/subscription_provider.dart';
 import 'services/admin_access_gate.dart';
 import 'services/supabase_config.dart';
@@ -106,6 +107,7 @@ class _ScholarBirdAppState extends State<ScholarBirdApp> {
                 return EmailVerificationScreen(
                   email: args.email,
                   reason: args.reason,
+                  initialMessage: args.initialMessage,
                 );
               }
               // Fallback for a missing/invalid arguments payload — the user
@@ -116,6 +118,7 @@ class _ScholarBirdAppState extends State<ScholarBirdApp> {
               );
             },
             '/home': (context) => const HomeScreen(),
+            '/moderator': (context) => const ModeratorShell(),
             '/admin': (context) => const AdminAccessGate(child: AdminDashboard()),
             '/ai-hub/sop': (context) => const SopGeneratorScreen(),
             '/ai-hub/chat': (context) => const ChatScreen(),

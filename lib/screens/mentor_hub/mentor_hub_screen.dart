@@ -157,7 +157,7 @@ class _MentorHubScreenState extends State<MentorHubScreen> {
         .get();
     return snapshot.docs
         .map((d) => MentorProfile.fromMap(
-              {...d.data() as Map<String, dynamic>, 'id': d.id},
+              {...d.data(), 'id': d.id},
             ))
         .toList();
   }

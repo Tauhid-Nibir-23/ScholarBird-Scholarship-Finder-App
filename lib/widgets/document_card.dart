@@ -45,8 +45,6 @@ class DocumentCard extends StatelessWidget {
     final subtleTextColor =
         isDark ? scheme.onSurfaceVariant : ScholarBirdColors.body;
 
-    final uploaded = document.isUploaded;
-
     return Container(
       decoration: BoxDecoration(
         color: cardColor,

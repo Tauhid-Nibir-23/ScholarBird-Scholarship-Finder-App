@@ -9,6 +9,7 @@ import 'application_page.dart';
 import 'dashboard_page.dart';
 import 'mentor_admin_screen.dart';
 import 'mentor_management_screen.dart';
+import 'moderator_management_page.dart';
 import 'notifications_page.dart';
 import 'scholarship_page.dart';
 import 'settings_page.dart';
@@ -55,6 +56,11 @@ class _AdminDashboardState extends State<AdminDashboard> {
       Icons.description_outlined,
       Icons.description,
     ),
+    _AdminDestination(
+      'Moderators',
+      Icons.shield_outlined,
+      Icons.shield,
+    ),
   ];
 
   static const _secondaryItems = <_AdminDestination>[
@@ -91,6 +97,7 @@ class _AdminDashboardState extends State<AdminDashboard> {
         MentorAdminScreen(),
         MentorManagementScreen(),
         ApplicationPage(),
+        ModeratorManagementPage(),
         NotificationsPage(),
         AnalyticsPage(),
         ActivityLogsPage(),
