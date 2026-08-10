@@ -17,6 +17,8 @@ class ScholarBirdNavigationDrawer extends StatelessWidget {
     required this.onPremium,
     required this.onMentorHub,
     required this.onMentorMarketplace,
+    required this.onReferenceResources,
+    required this.onJourney,
     required this.onLogout,
     super.key,
   });
@@ -33,6 +35,12 @@ class ScholarBirdNavigationDrawer extends StatelessWidget {
 
   /// Opens the new paid mentor marketplace ("Mentor Hub").
   final VoidCallback onMentorMarketplace;
+
+  /// Opens the reference resources library (CV, SOP, templates).
+  final VoidCallback onReferenceResources;
+
+  /// Opens the scholarship journey timeline.
+  final VoidCallback onJourney;
   final VoidCallback onLogout;
 
   @override
@@ -67,6 +75,10 @@ class ScholarBirdNavigationDrawer extends StatelessWidget {
           _action(context, Icons.workspace_premium_outlined, 'Mentor Hub',
               onMentorMarketplace),
           _action(context, Icons.school_outlined, 'Reference Point', onMentorHub),
+          _action(context, Icons.library_books_outlined, 'Reference Resources',
+              onReferenceResources),
+          _action(context, Icons.timeline_outlined, 'Scholarship Journey',
+              onJourney),
           const Padding(
             padding: EdgeInsets.symmetric(horizontal: 28, vertical: 10),
             child: Divider(height: 1),

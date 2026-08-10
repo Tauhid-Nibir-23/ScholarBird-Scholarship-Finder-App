@@ -11,6 +11,8 @@ import '../premium/manage_subscription_screen.dart';
 import '../premium/premium_upgrade_screen.dart';
 import '../mentor/mentor_hub_screen.dart' as reference_point;
 import '../mentor_hub/mentor_hub_screen.dart' as mentor_marketplace;
+import '../resources/reference_resources_screen.dart';
+import '../journey/journey_list_screen.dart';
 import '../../widgets/premium_banner.dart';
 import '../../widgets/premium_guard.dart';
 import '../../services/pdf_service.dart';
@@ -248,6 +250,66 @@ class _HomeContentState extends State<HomeContent> {
             // layout without changing any navigation/route — every tap calls
             // an existing host callback or shows a soft toast).
             const _QuickServicesGrid(),
+
+            const SizedBox(height: 22),
+
+            // Reference Resources & Journey cards
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const SectionHeader(
+                    title: 'Build your application',
+                    subtitle:
+                        'Templates, samples, and step-by-step scholarship journeys',
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: _DashboardActionCard(
+                          title: 'Reference Resources',
+                          subtitle:
+                              'CVs, SOPs, cover letters & study guides',
+                          icon: Icons.library_books_rounded,
+                          gradient: const LinearGradient(
+                            colors: [Color(0xFF1E54FF), Color(0xFF4F7BFF)],
+                            begin: Alignment.topLeft,
+                            end: Alignment.bottomRight,
+                          ),
+                          onTap: () => Navigator.of(context).push(
+                            MaterialPageRoute(
+                              builder: (_) =>
+                                  const ReferenceResourcesScreen(),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: _DashboardActionCard(
+                          title: 'Scholarship Journey',
+                          subtitle:
+                              'Step-by-step timelines curated by mentors',
+                          icon: Icons.timeline_rounded,
+                          gradient: const LinearGradient(
+                            colors: [Color(0xFF0B1B3D), Color(0xFF1E3A8A)],
+                            begin: Alignment.topLeft,
+                            end: Alignment.bottomRight,
+                          ),
+                          onTap: () => Navigator.of(context).push(
+                            MaterialPageRoute(
+                              builder: (_) => const JourneyListScreen(),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
 
             // Trending Scholarships Section
             Padding(
@@ -1295,36 +1357,29 @@ class _ServiceTile extends StatefulWidget {
 
 class _ServiceTileState extends State<_ServiceTile> {
   bool _hover = false;
-  bool _pressed = false;
 
-  bool get _highlighted => _hover || _pressed;
+  bool get _highlighted => _hover;
 
   @override
   Widget build(BuildContext context) {
     final highlighted = _highlighted;
     final tile = _buildTile(highlighted);
     // The tooltip overlay is stacked above the tile via an OverlayPortal so
-    // it floats cleanly even when the grid scrolls.
-    return MouseRegion(
-      onEnter: (_) => setState(() => _hover = true),
-      onExit: (_) => setState(() => _hover = false),
-      child: Listener(
-        onPointerDown: (_) => setState(() => _pressed = true),
-        onPointerUp: (_) => setState(() => _pressed = false),
-        onPointerCancel: (_) => setState(() => _pressed = false),
-        child: OverlayPortal(
-          controller: _overlayController,
-          overlayChildBuilder: (context) => _ServiceTooltip(
-            text: widget.data.description,
-            anchor: _anchorKey,
-          ),
-          child: CompositedTransformTarget(
-            link: _layerLink,
-            child: KeyedSubtree(
-              key: _anchorKey,
-              child: tile,
-            ),
-          ),
+    // it floats cleanly even when the grid scrolls. Hover/press feedback is
+    // driven from the InkWell itself (onHover/onTap) — keeping a single
+    // hover listener avoids the duplicated MouseTracker entry that would
+    // otherwise throw mouse_tracker.dart:199 during route transitions.
+    return OverlayPortal(
+      controller: _overlayController,
+      overlayChildBuilder: (context) => _ServiceTooltip(
+        text: widget.data.description,
+        anchor: _anchorKey,
+      ),
+      child: CompositedTransformTarget(
+        link: _layerLink,
+        child: KeyedSubtree(
+          key: _anchorKey,
+          child: tile,
         ),
       ),
     );
@@ -1481,6 +1536,102 @@ class _ServiceTooltip extends StatelessWidget {
                 height: 1.3,
               ),
             ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Gradient action card used on the home dashboard to drive users into
+/// the Reference Resources library or Scholarship Journey timelines.
+class _DashboardActionCard extends StatelessWidget {
+  const _DashboardActionCard({
+    required this.title,
+    required this.subtitle,
+    required this.icon,
+    required this.gradient,
+    required this.onTap,
+  });
+
+  final String title;
+  final String subtitle;
+  final IconData icon;
+  final LinearGradient gradient;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(AppRadius.lg),
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            gradient: gradient,
+            borderRadius: BorderRadius.circular(AppRadius.lg),
+            boxShadow: AppShadows.primaryGlow,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                width: 42,
+                height: 42,
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.18),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Icon(icon, color: Colors.white, size: 22),
+              ),
+              const SizedBox(height: 14),
+              Text(
+                title,
+                style: const TextStyle(
+                  fontFamily: 'Roboto',
+                  fontSize: 15,
+                  fontWeight: FontWeight.w800,
+                  color: Colors.white,
+                  letterSpacing: -0.2,
+                  height: 1.2,
+                ),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
+              const SizedBox(height: 4),
+              Text(
+                subtitle,
+                style: TextStyle(
+                  fontFamily: 'Roboto',
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                  color: Colors.white.withValues(alpha: 0.86),
+                  height: 1.3,
+                ),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
+              const SizedBox(height: 10),
+              const Row(
+                children: [
+                  Text(
+                    'Open',
+                    style: TextStyle(
+                      fontFamily: 'Roboto',
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: Colors.white,
+                      letterSpacing: 0.2,
+                    ),
+                  ),
+                  SizedBox(width: 4),
+                  Icon(Icons.arrow_forward_rounded,
+                      color: Colors.white, size: 14),
+                ],
+              ),
+            ],
           ),
         ),
       ),

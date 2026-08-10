@@ -11,7 +11,7 @@ service cloud.firestore {
 // `exists()` on the user doc first. Without this guard, an admin whose
 // profile doc is missing the `role` field (e.g. legacy signup that
 // predates the field, or a transient rules-cache miss) causes the
-// `get(...).data.role` lookup to throw — and the rules engine surfaces
+// `get(...).data.role` lookup to throw â€” and the rules engine surfaces
 // that as "[cloud_firestore/permission-denied] Missing or insufficient
 // permissions" on every collectionGroup query that touches the
 // admin panel (Applications, Analytics, Activity Logs). The `exists`
@@ -29,7 +29,7 @@ function roleOf(uid) {
 
     // Moderators are first-line reviewers. They can read user/role metadata
     // for context but cannot mutate role, premium, or ban fields. Suspended
-    // moderators are denied by the gate below — they appear in the admin
+    // moderators are denied by the gate below â€” they appear in the admin
     // roster but cannot perform privileged reads or writes.
     function isModerator() {
       return signedIn() &&
@@ -46,9 +46,9 @@ function roleOf(uid) {
       return role == 'user' || role == 'moderator';
     }
 
-    // ─────────────────────────────────────────────────────────────────────
+    // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     // Scholarships
-    // ─────────────────────────────────────────────────────────────────────
+    // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     match /scholarships/{scholarshipId} {
       // `isHidden` may be absent on legacy / seeded docs. Use a safe lookup
       // (`!exists` is unavailable on map fields, so we test for membership)
@@ -83,7 +83,7 @@ function roleOf(uid) {
       // escalate a scholarship for admin final verification (see
       // `requestAdminVerification`). Admin-only fields
       // (`adminVerified`, `verifiedBy`, `verifiedAt`) are deliberately
-      // NOT in the allowlist — admins own those. The user's own
+      // NOT in the allowlist â€” admins own those. The user's own
       // applicationCount increment path is preserved below.
       allow update: if isAdmin() || (isModerator() &&
         request.resource.data.diff(resource.data).affectedKeys().hasOnly([
@@ -115,7 +115,7 @@ function roleOf(uid) {
           request.resource.data.applicationCount == resource.data.applicationCount + 1);
     }
 
-    // ─────────────────────────────────────────────────────────────────────
+    // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     // Applications
     //
     // Top-level `/applications/{id}` documents are the canonical review-queue
@@ -126,7 +126,7 @@ function roleOf(uid) {
     // because direct writes only flow through the Cloud Function
     // (`verifyApplication`) which runs with admin credentials; the client
     // fallback path in `application_page.dart` is admin-gated.
-    // ─────────────────────────────────────────────────────────────────────
+    // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     match /applications/{applicationId} {
       allow read: if signedIn() && (resource.data.userId == request.auth.uid ||
         isAdmin() || isModerator());
@@ -153,9 +153,9 @@ function roleOf(uid) {
       allow create, update, delete: if ownsUser(userId) || isAdmin();
     }
 
-    // ─────────────────────────────────────────────────────────────────────
+    // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     // Users
-    // ─────────────────────────────────────────────────────────────────────
+    // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     match /users/{userId} {
       // The owner, admins and moderators can read user profiles. Moderators
       // get read access for context (e.g. reporterId lookup) but their
@@ -172,7 +172,7 @@ function roleOf(uid) {
       //  - moderators cannot mutate user documents at all (handled by the
       //    catch-all below)
       //  - the owner can update their own profile but cannot touch the
-      //    role / mirror / suspension / audit / payment surface — those
+      //    role / mirror / suspension / audit / payment surface â€” those
       //    fields are reserved for the moderator management service and
       //    the premium subscription flow.
       allow update: if isAdmin() || (ownsUser(userId) &&
@@ -193,9 +193,9 @@ function roleOf(uid) {
 
       allow delete: if isAdmin();
 
-      // Per-user applications — read rule is declared at the top level so the
+      // Per-user applications â€” read rule is declared at the top level so the
       // admin's `collectionGroup('applications')` query is authorized without
-      // the recursive `isAdmin() → get(users/{auth.uid})` hop that the rules
+      // the recursive `isAdmin() â†’ get(users/{auth.uid})` hop that the rules
       // engine rejects with "Missing or insufficient permissions" when the
       // admin's user doc is not immediately resolvable. Moderators intentionally
       // cannot read per-user applications; they only see the top-level
@@ -223,11 +223,11 @@ function roleOf(uid) {
       }
     }
 
-    // ─────────────────────────────────────────────────────────────────────
-    // Reference Points — public directory of professors, researchers,
+    // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    // Reference Points â€” public directory of professors, researchers,
     // labs and universities. Moderators get read access plus the ability
     // to flag/hide bad entries.
-    // ─────────────────────────────────────────────────────────────────────
+    // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     match /reference_points/{referencePointId} {
       allow read: if signedIn();
       allow create, update, delete: if isAdmin();
@@ -242,10 +242,10 @@ function roleOf(uid) {
         ]);
     }
 
-    // ─────────────────────────────────────────────────────────────────────
-    // Mentor Marketplace — paid mentor profiles, packages, bookings, reviews.
+    // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    // Mentor Marketplace â€” paid mentor profiles, packages, bookings, reviews.
     // Moderators can flag/hide but cannot create or hard-delete entries.
-    // ─────────────────────────────────────────────────────────────────────
+    // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     match /mentors_marketplace/{mentorId} {
       allow read: if signedIn() && (
         !('isHidden' in resource.data) || resource.data.isHidden != true ||
@@ -307,29 +307,63 @@ function roleOf(uid) {
         ));
     }
 
-    // ─────────────────────────────────────────────────────────────────────
+    // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     // Notifications (admin-owned)
-    // ─────────────────────────────────────────────────────────────────────
+    // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     match /notifications/{notificationId} {
       allow read: if signedIn();
       allow create, update, delete: if isAdmin();
     }
 
-    // ─────────────────────────────────────────────────────────────────────
-    // Activity logs — admins read all; moderators read their own.
+    // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    // Scholarship Journey posts â€” only admins can publish or edit stories;
+    // signed-in students can read published stories.
+    match /journey_posts/{postId} {
+      // Matches the user feed query exactly: only explicitly published posts
+      // are readable by students, while admins retain full access.
+      allow read: if isAdmin() ||
+        (signedIn() && resource.data.is_published == true);
+      allow create, update, delete: if isAdmin();
+    }
+    // Reference Resources â€” sample CVs, SOPs, cover letters, study guides
+    // and other downloadable assets curated by the admin team. Users can
+    // read published entries only; drafts stay admin-only. A user-side
+    // `downloadCount` increment is allowed via the strict
+    // single-field path so clients can fire-and-forget without needing
+    // a Cloud Function round-trip.
+    // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    match /reference_resources/{resourceId} {
+      allow read: if signedIn() && (
+        !('isPublished' in resource.data) ||
+        resource.data.isPublished == true ||
+        isAdmin()
+      );
+      // Admins own the metadata lifecycle (create / edit / delete) directly
+      // from the admin client; students can only increment `downloadCount`.
+      allow create, update, delete: if isAdmin();
+      allow update: if signedIn() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'downloadCount'
+        ]) &&
+        request.resource.data.downloadCount ==
+          resource.data.downloadCount + 1;
+    }
+
+    // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    // Activity logs â€” admins read all; moderators read their own.
     // Writes happen exclusively from Cloud Functions (admin SDK).
-    // ─────────────────────────────────────────────────────────────────────
+    // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     match /activity_logs/{logId} {
       allow read: if isAdmin() || (isModerator() &&
         resource.data.actorUid == request.auth.uid);
       allow write: if false; // Cloud Functions only.
     }
 
-    // ─────────────────────────────────────────────────────────────────────
-    // Content reports — written by any signed-in user (creating a report).
+    // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    // Content reports â€” written by any signed-in user (creating a report).
     // Status / resolution / assignment changes happen only via the
     // `moderationApplyAction` / `moderationAssignReport` Cloud Functions.
-    // ─────────────────────────────────────────────────────────────────────
+    // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     match /content_reports/{reportId} {
       allow read: if signedIn() && (
         resource.data.reporterId == request.auth.uid ||
@@ -347,10 +381,10 @@ function roleOf(uid) {
       allow update, delete: if false; // Cloud Functions only.
     }
 
-    // ─────────────────────────────────────────────────────────────────────
-    // Support tickets — created by any signed-in user (their own only);
+    // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    // Support tickets â€” created by any signed-in user (their own only);
     // status updates and replies come from the moderator Cloud Functions.
-    // ─────────────────────────────────────────────────────────────────────
+    // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     match /support_tickets/{ticketId} {
       allow read: if signedIn() && (
         resource.data.userId == request.auth.uid ||
@@ -375,24 +409,24 @@ function roleOf(uid) {
       }
     }
 
-    // ─────────────────────────────────────────────────────────────────────
-    // Contact messages — created by anyone (including anonymous-ish
+    // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    // Contact messages â€” created by anyone (including anonymous-ish
     // enquiries from the landing form); only admins/moderators can
     // update status / archive.
-    // ─────────────────────────────────────────────────────────────────────
+    // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     match /contact_messages/{messageId} {
       allow read: if isAdmin() || isModerator();
       allow create: if true; // public landing form
       allow update: if isAdmin() || isModerator();
       allow delete: if isAdmin();
     }
-    // ───────────────────────────────────────────────
-    // Community posts — visible to every signed-in user so the home
+    // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    // Community posts â€” visible to every signed-in user so the home
     // community feed can render them. Only admins and moderators
     // (verified via the canonical `users/{uid}.role` field) can
     // publish posts. Authors and admins can delete their own posts;
     // admins can additionally pin or hide posts.
-    // ───────────────────────────────────────────────
+    // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     match /community_posts/{postId} {
       allow read: if signedIn();
       allow create: if signedIn() && (isAdmin() || isModerator()) &&
@@ -411,7 +445,7 @@ function roleOf(uid) {
       allow delete: if isAdmin() ||
         (signedIn() && resource.data.createdBy == request.auth.uid);
 
-      // Comments on a community post — signed-in members can post,
+      // Comments on a community post â€” signed-in members can post,
       // authors can delete their own, admins can delete any.
       match /comments/{commentId} {
         allow read: if signedIn();
@@ -431,10 +465,10 @@ function roleOf(uid) {
       }
     }
 
-    // Community channels — topic groups that moderators create and
+    // Community channels â€” topic groups that moderators create and
     // that any signed-in user can join. Channel membership is stored
     // in a sibling collection keyed by channelId+uid.
-    // ───────────────────────────────────────────────
+    // â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     match /community_channels/{channelId} {
       allow read: if signedIn();
       allow create: if signedIn() && (isAdmin() || isModerator()) &&
@@ -448,7 +482,7 @@ function roleOf(uid) {
           ]));
       allow delete: if isAdmin();
 
-      // Membership records — one doc per (channel, user).
+      // Membership records â€” one doc per (channel, user).
       match /members/{uid} {
         allow read: if signedIn() &&
           (request.auth.uid == uid || isAdmin() || isModerator());

@@ -23,7 +23,7 @@ A modern Flutter application for discovering and applying to scholarships tailor
 
 1. Clone the repository
 ```bash
-git clone https://github.com/yourusername/ScholarBird.git
+git clone https://github.com/Tauhid-Nibir-23/ScholarBird-Scholarship-Finder-App.git
 cd ScholarBird
 ```
 
@@ -131,6 +131,8 @@ All functions live in `functions/index.js` and are exposed as v2 `onCall` HTTPS 
 | `setUserRole`               | Sets a user's role (`user` / `moderator` / `admin`) and mirrors the boolean flags.                        |
 | `suspendUser`               | Suspends a user account with an optional reason.                                                          |
 | `reinstateUser`             | Lifts a suspension.                                                                                        |
+| `adminListApplications`     | Admin-only paginated listing of applications for the management console.                                   |
+| `moderatorApplyForApplicant`| Moderator-initiated application submitted on behalf of an applicant.                                       |
 
 ### Why route through Cloud Functions?
 

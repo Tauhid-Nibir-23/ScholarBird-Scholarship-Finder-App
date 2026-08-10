@@ -42,6 +42,18 @@ class SupabaseConfig {
   /// `admin-images/{uid}.jpg`).
   static const String adminImagesBucket = 'admin-images';
 
+  /// Storage bucket that holds admin-published reference / sample
+  /// documents (SOPs, CVs, guides, …) surfaced in the user-facing
+  /// Reference Resources library. Object layout:
+  /// `reference-resources/{resourceId}/{timestamp}-{fileName}`.
+  static const String referenceResourcesBucket = 'reference-resources';
+
+  /// Storage bucket that holds cover images for Scholarship Journey
+  /// posts. Object layout:
+  /// `journey-covers/{postId}-{timestamp}.jpg`. One cover per post;
+  /// re-uploads overwrite the previous object.
+  static const String journeyCoversBucket = 'journey-covers';
+
   // Hard-coded fallback credentials. The legacy `anon` JWT is what the
   // current Flutter SDK accepts. Replace if you rotate keys.
   static const String _url = 'https://unhqqupfesjhjzjioweg.supabase.co';

@@ -43,3 +43,9 @@ const String kCollectionMentorBookings = 'mentor_bookings';
 
 /// Post-session reviews from students.
 const String kCollectionMentorReviews = 'mentor_reviews';
+
+// ─── Reference / Sample Documents ──────────────────────────────────────────
+/// Public library of reference / sample documents published by admins for
+/// students (templates, guides, checklists). Public read; admin-only write.
+const String kCollectionReferenceResources = 'reference_resources';
+

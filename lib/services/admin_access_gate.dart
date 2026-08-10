@@ -27,7 +27,10 @@ class AdminAccessGate extends StatelessWidget {
             if (profile.connectionState == ConnectionState.waiting) {
               return const _AdminGateLoading();
             }
-            if (profile.hasError || profile.data?.data()?['role'] != 'admin') {
+            final profileData = profile.data?.data();
+            final role = profileData?['role'];
+            final suspended = profileData?['suspended'] == true;
+            if (profile.hasError || role != 'admin' || suspended) {
               return const _AdminAccessDenied();
             }
             return child;

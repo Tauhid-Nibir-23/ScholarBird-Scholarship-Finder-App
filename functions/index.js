@@ -980,3 +980,124 @@ exports.moderatorApplyForApplicant = onCall(async (request) => {
   };
 });
 
+// ---------------------------------------------------------------------------
+// Reference Resources admin writes.
+//
+// The admin Reference Resources page uploads a PDF/DOCX to Supabase Storage
+// and then writes the resulting public URL into the `reference_resources`
+// Firestore collection directly from the client. The matching rule in
+// `firestore.rules` permits admins to `create`, `update`, and `delete`
+// `reference_resources/{resourceId}` documents, so no privileged backend
+// is required for that flow. `bootstrapAdminRole` (below) is still the
+// one-call way for a freshly-onboarded project owner to self-promote to
+// `role: 'admin'` when their `users/{uid}` doc is otherwise empty.
+// ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// Bootstrap admin role.
+//
+// Convenience endpoint for the project owner. On first launch, the owner's
+// `users/{uid}` doc has no `role` field, so every Firestore rule gated by
+// `isAdmin()` fails. Rather than ask the owner to manually edit the user doc
+// in the Firebase Console, this callable lets them self-promote if their
+// email matches the `ADMIN_EMAILS` allowlist (comma-separated list configured
+// via `firebase functions:config set admin.emails=...` or the Functions
+// environment — see README). Once they have the admin role, the regular
+// client-side Firestore rule path also works for them.
+//
+// Safety:
+//   * Rejects unauthenticated calls.
+//   * Rejects if the caller already has `role: 'admin'` or `role: 'moderator'`
+//     (a moderator cannot demote themselves to admin through this path).
+//   * Writes the canonical `role`, `isAdmin`, `isModerator`, plus audit
+//     timestamps so the existing `roleOf()` rule helper picks it up on the
+//     next read.
+// ---------------------------------------------------------------------------
+function readAdminEmailAllowlist() {
+  // Functions v2 reads from process.env. We accept either a comma-separated
+  // string (preferred) or a JSON array (in case the operator sets it via
+  // Firebase secrets).
+  const raw = (process.env.ADMIN_EMAILS
+    || process.env.FUNCTIONS_CONFIG_ADMIN_EMAILS
+    || '').toString().trim();
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return parsed.map((v) => String(v).trim().toLowerCase()).filter(Boolean);
+    }
+  } catch (_) {
+    // Fall through to comma-split.
+  }
+  return raw.split(',').map((v) => v.trim().toLowerCase()).filter(Boolean);
+}
+
+exports.bootstrapAdminRole = onCall(async (request) => {
+  if (!request.auth) {
+    throw new HttpsError('unauthenticated', 'Please login first.');
+  }
+  const uid = request.auth.uid;
+  const email = String(request.auth.token?.email || '').trim().toLowerCase();
+  if (!email) {
+    throw new HttpsError(
+      'failed-precondition',
+      'No email is associated with this account.',
+    );
+  }
+  const allowlist = readAdminEmailAllowlist();
+  if (!allowlist.length || !allowlist.includes(email)) {
+    throw new HttpsError(
+      'permission-denied',
+      'Your email is not in the admin allowlist. ' +
+        'Set the ADMIN_EMAILS environment variable for this function ' +
+        'and redeploy, or ask an existing admin to set your role manually.',
+    );
+  }
+
+  const userRef = db.collection('users').doc(uid);
+  const before = await db.runTransaction(async (tx) => {
+    const snap = await tx.get(userRef);
+    if (!snap.exists) {
+      throw new HttpsError(
+        'failed-precondition',
+        'Sign in to the app at least once before bootstrapping your role.',
+      );
+    }
+    const data = snap.data() || {};
+    if (data.role === 'admin') {
+      return { alreadyAdmin: true };
+    }
+    if (data.role === 'moderator') {
+      throw new HttpsError(
+        'failed-precondition',
+        'Your account already has a moderator role. ' +
+          'Ask an existing admin to promote you through the admin panel.',
+      );
+    }
+    tx.update(userRef, {
+      role: 'admin',
+      isAdmin: true,
+      isModerator: true,
+      roleUpdatedAt: FieldValue.serverTimestamp(),
+      roleUpdatedBy: uid,
+      moderatorSince: data.moderatorSince || FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+    return { alreadyAdmin: false };
+  });
+
+  if (!before.alreadyAdmin) {
+    await writeActivityLog({
+      source: 'system',
+      actorUid: uid,
+      actorRole: 'admin',
+      action: 'bootstrapAdminRole',
+      targetType: 'user',
+      targetId: uid,
+      email,
+    });
+  }
+
+  return { ok: true, role: 'admin', alreadyAdmin: before.alreadyAdmin === true };
+});
+

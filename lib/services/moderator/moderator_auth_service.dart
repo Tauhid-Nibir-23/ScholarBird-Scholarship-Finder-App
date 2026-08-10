@@ -1,5 +1,5 @@
 /// Streams the current moderator's role claim from `users/{uid}`.
-///
+/// 
 /// Mirrors the pattern used by [AdminAccessGate] but is keyed on the
 /// `moderator` role instead of `admin`. Kept deliberately tiny so the
 /// ModeratorPanel can compose it without pulling in the rest of the
@@ -33,6 +33,7 @@ class ModeratorAuthService {
     final snap = await _db.collection('users').doc(user.uid).get();
     final data = snap.data();
     if (data == null) return ModeratorRole.denied;
+    if (data['suspended'] == true) return ModeratorRole.denied;
     final role = data['role']?.toString();
     if (role == 'moderator') return ModeratorRole.moderator;
     return ModeratorRole.denied;

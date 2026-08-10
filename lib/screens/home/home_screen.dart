@@ -11,6 +11,8 @@ import '../premium/premium_upgrade_screen.dart';
 import '../../widgets/scholarbird_navigation_drawer.dart';
 import '../mentor/mentor_hub_screen.dart';
 import '../mentor_hub/mentor_hub_screen.dart' as mentor_marketplace;
+import '../resources/reference_resources_screen.dart';
+import '../journey/journey_list_screen.dart';
 import '../../theme/app_theme.dart';
 import 'home_content.dart';
 
@@ -65,6 +67,8 @@ class _HomeScreenState extends State<HomeScreen> {
           onMentorHub: () => _push(const MentorHubScreen()),
           onMentorMarketplace: () =>
               _push(const mentor_marketplace.MentorHubScreen()),
+          onReferenceResources: () => _push(const ReferenceResourcesScreen()),
+          onJourney: () => _push(const JourneyListScreen()),
           onLogout: _logout,
         ),
         appBar: _buildAppBar(),

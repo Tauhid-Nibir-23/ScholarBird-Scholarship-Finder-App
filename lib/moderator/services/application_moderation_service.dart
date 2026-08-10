@@ -30,8 +30,6 @@
 
 library;
 
-import 'dart:async';
-
 import 'package:cloud_firestore/cloud_firestore.dart';
 
 import '../../models/document_model.dart';
@@ -239,141 +237,35 @@ class ApplicationModerationService {
   final FirebaseFirestore _db = FirebaseFirestore.instance;
   final AdminCloudFunctions _functions = AdminCloudFunctions.instance;
 
-  /// Live stream of the application review queue.
-  ///
+  /// Live stream of the application review queue, ordered by most recent.
   /// Filters narrow the result set; an empty [query] matches the user's
-  /// search field over scholarship title + university + country + userId.
-  ///
-  /// The stream merges the top-level `/applications` subscription with
-  /// a `collectionGroup('applications')` read so legacy mirror-only
-  /// applications (which never reached the top-level queue) still show
-  /// up. The Firestore rules already grant moderators read access to
-  /// both paths. Filtering and ordering happen client-side so the
-  /// underlying queries stay simple and don't require composite
-  /// indexes that aren't provisioned in `firestore.indexes.json`.
-  ///
-  /// Note: the previous implementation added
-  /// `orderBy('lastUpdated', descending: true).limit(200)`, which requires
-  /// a composite (or single-field `lastUpdated DESC`) index that isn't
-  /// provisioned in `firestore.indexes.json`. Without that index Firestore
-  /// raises `failed-precondition` and the moderator review queue sticks at
-  /// "Loading queue…" forever. We therefore leave ordering to the client
-  /// (see [_applyClientSort]) and only impose the per-filter `where` clauses
-  /// above, all of which are covered by their respective indexes (or by the
-  /// implicit `__name__` index when no `where` is supplied).
+  /// search field over scholarship title + university.
   Stream<List<ApplicationModerationRow>> watch({
     ApplicationQueueFilter filter = ApplicationQueueFilter.all,
     String query = '',
   }) {
-    final topStream = _db.collection('applications').snapshots();
-    final groupStream = _db.collectionGroup('applications').snapshots();
-    QuerySnapshot<Map<String, dynamic>>? lastTop;
-    QuerySnapshot<Map<String, dynamic>>? lastGroup;
-    late StreamController<List<ApplicationModerationRow>> controller;
-    StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? topSub;
-    StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? groupSub;
-    var cancelled = false;
-
-    void emit() {
-      if (cancelled) return;
-      final topDocs = lastTop?.docs ??
-          const <QueryDocumentSnapshot<Map<String, dynamic>>>[];
-      final groupDocs = lastGroup?.docs ??
-          const <QueryDocumentSnapshot<Map<String, dynamic>>>[];
-      final topIds = topDocs.map((d) => d.id).toSet();
-      final merged = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{
-        for (final doc in topDocs) doc.id: doc,
-        for (final doc in groupDocs)
-          if (!topIds.contains(doc.id)) doc.id: doc,
-      };
-      final allRows = merged.values
+    Query<Map<String, dynamic>> q = _db.collection('applications');
+    switch (filter) {
+      case ApplicationQueueFilter.inProgress:
+        q = q.where('status', isEqualTo: 'IN_PROGRESS');
+        break;
+      case ApplicationQueueFilter.submitted:
+        q = q
+            .where('status', whereIn: <String>['SUBMITTED', 'AWAITING_REVIEW']);
+        break;
+      case ApplicationQueueFilter.escalated:
+        q = q.where('escalatedToAdmin', isEqualTo: true);
+        break;
+      case ApplicationQueueFilter.all:
+        break;
+    }
+    q = q.orderBy('lastUpdated', descending: true).limit(200);
+    return q.snapshots().map((snapshot) {
+      final rows = snapshot.docs
           .map(ApplicationModerationRow.fromDoc)
-          .toList();
-      final filtered = _applyFilter(allRows, filter)
           .where((row) => _matchesQuery(row, query))
           .toList();
-      _applyClientSort(filtered);
-      // ignore: avoid_print
-      print('[ApplicationModerationService] watch($filter) -> '
-          '${filtered.length} rows (top=${topDocs.length}, '
-          'group=${groupDocs.length}, merged=${merged.length})');
-      controller.add(filtered);
-    }
-
-    void cancelAll() {
-      if (cancelled) return;
-      cancelled = true;
-      topSub?.cancel();
-      groupSub?.cancel();
-    }
-
-    controller = StreamController<List<ApplicationModerationRow>>(
-      onListen: () {
-        topSub = topStream.listen(
-          (event) {
-            lastTop = event;
-            emit();
-          },
-          onError: (Object error, StackTrace stackTrace) {
-            // Top-level can fail with `permission-denied` if the
-            // moderator's user doc is missing the `role` field. Keep
-            // the collectionGroup subscription alive so the page still
-            // renders from the per-user mirrors.
-            controller.addError(error, stackTrace);
-          },
-          cancelOnError: false,
-        );
-        groupSub = groupStream.listen(
-          (event) {
-            lastGroup = event;
-            emit();
-          },
-          onError: (Object error, StackTrace stackTrace) {
-            controller.addError(error, stackTrace);
-          },
-          cancelOnError: false,
-        );
-      },
-      onCancel: cancelAll,
-    );
-    return controller.stream;
-  }
-
-  /// Apply the selected filter to the merged row list. Runs client-side
-  /// because the moderator view spans both top-level and per-user mirror
-  /// sources, and the per-user mirror path does not have composite
-  /// indexes covering the `where` clause.
-  static List<ApplicationModerationRow> _applyFilter(
-    List<ApplicationModerationRow> rows,
-    ApplicationQueueFilter filter,
-  ) {
-    switch (filter) {
-      case ApplicationQueueFilter.all:
-        return rows;
-      case ApplicationQueueFilter.inProgress:
-        return rows.where((r) => r.status == 'IN_PROGRESS').toList();
-      case ApplicationQueueFilter.submitted:
-        return rows
-            .where((r) =>
-                r.status == 'SUBMITTED' || r.status == 'AWAITING_REVIEW')
-            .toList();
-      case ApplicationQueueFilter.escalated:
-        return rows.where((r) => r.escalatedToAdmin).toList();
-    }
-  }
-
-  /// Client-side sort: most recently updated first, falls back to the
-  /// applied date when `lastUpdated` is missing. Keeps the moderator
-  /// queue ordering identical to the admin's "Newest first" sort without
-  /// requiring a Firestore composite index.
-  static void _applyClientSort(List<ApplicationModerationRow> rows) {
-    rows.sort((a, b) {
-      final DateTime? ad = a.lastUpdated ?? a.appliedAt;
-      final DateTime? bd = b.lastUpdated ?? b.appliedAt;
-      if (ad == null && bd == null) return 0;
-      if (ad == null) return 1;
-      if (bd == null) return -1;
-      return bd.compareTo(ad);
+      return rows;
     });
   }
 
