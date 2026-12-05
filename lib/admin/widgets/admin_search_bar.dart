@@ -12,7 +12,7 @@ class AdminSearchBar extends StatefulWidget {
     this.onFilterTap,
     this.filterMenuBuilder,
     this.hasActiveFilters = false,
-    this.hintText = 'SearchÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦',
+    this.hintText = 'Search…',
     this.controller,
   });
 

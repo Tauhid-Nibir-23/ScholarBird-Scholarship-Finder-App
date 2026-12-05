@@ -1,20 +1,57 @@
 import 'dart:convert';
 
-import 'package:flutter_dotenv/flutter_dotenv.dart';
+import 'package:cloud_functions/cloud_functions.dart';
+import 'package:flutter/foundation.dart';
 import 'package:google_generative_ai/google_generative_ai.dart';
 
 import '../../models/scholarship.dart';
 import '../../models/scholarship_recommendation.dart';
 import '../../models/user_profile.dart';
+import '../../services/admin_cloud_functions.dart';
+
+/// Signature for invoking the server-side `aiGenerate` Cloud Function proxy.
+typedef AiFunctionCaller = Future<Map<String, dynamic>> Function(
+  String name, {
+  Map<String, dynamic>? parameters,
+});
 
 /// Thin Gemini transport used by every AI Hub feature.
 ///
-/// The class is intentionally generic — each AI Hub feature (SOP Generator,
-/// chat, profile analysis) supplies its own prompt + parser via [_request].
+/// Production builds route requests through the authenticated Firebase Cloud
+/// Function `aiGenerate` so no Gemini API key is ever bundled into mobile,
+/// web, or desktop client assets. Tests can inject a [GenerativeModel] or a
+/// custom [functionCaller]; local development can optionally pass
+/// `--dart-define=GEMINI_API_KEY=...` (never bundled in assets).
 class GeminiService {
-  GeminiService({GenerativeModel? model}) : _model = model;
+  GeminiService({
+    GenerativeModel? model,
+    AiFunctionCaller? functionCaller,
+  })  : _model = model,
+        _functionCaller = functionCaller;
 
   final GenerativeModel? _model;
+  final AiFunctionCaller? _functionCaller;
+
+  static const String _devGeminiApiKey =
+      String.fromEnvironment('GEMINI_API_KEY');
+  static const String _devGoogleApiKey =
+      String.fromEnvironment('GOOGLE_API_KEY');
+
+  /// Probes whether the server-side `aiGenerate` Cloud Function has a configured
+  /// Gemini API key (or a local `--dart-define` dev key is present).
+  Future<bool> isConfigured() async {
+    if (_model != null || _resolveDevApiKey() != null) return true;
+    try {
+      final caller = _functionCaller ?? AdminCloudFunctions.instance.call;
+      final res = await caller(
+        'aiGenerate',
+        parameters: const <String, dynamic>{'action': 'status'},
+      );
+      return res['configured'] == true;
+    } catch (_) {
+      return false;
+    }
+  }
 
   /// Returns the top five matching scholarships for the supplied user.
   Future<List<ScholarshipRecommendation>> getScholarshipRecommendations(
@@ -25,6 +62,7 @@ class GeminiService {
 
     final text = await _request<String>(
       prompt: _recommendationPrompt(user, scholarships),
+      responseMimeType: 'application/json',
       parser: (raw) => raw ?? '',
       busyMessage:
           'Gemini is temporarily busy. Please try again in a moment.',
@@ -36,11 +74,10 @@ class GeminiService {
   ///
   /// Used by AI Hub features (SOP generator, profile analysis, chat) that
   /// need Gemini's natural language output but apply their own parsing.
-  /// Inherits the same primary → fallback → retry transport as the
-  /// recommendation path.
   Future<String> generateRaw(
     String prompt, {
-    String busyMessage = 'Gemini is temporarily busy. Please try again in a moment.',
+    String busyMessage =
+        'Gemini is temporarily busy. Please try again in a moment.',
     String defaultErrorMessage = 'Gemini could not complete the request.',
   }) =>
       _request<String>(
@@ -52,84 +89,113 @@ class GeminiService {
 
   /// Sends an arbitrary prompt and returns a stream of incremental text
   /// chunks as Gemini produces them.
-  ///
-  /// Used by the AI Hub chat feature to provide a streaming response. The
-  /// transport reuses the same primary → fallback model list as
-  /// [generateRaw]; on a transient 503 the call retries on the same model,
-  /// and only falls through to the lite variant after the primary has been
-  /// exhausted. The returned stream emits [String] chunks — when the model
-  /// is unavailable the stream completes with a [GeminiRequestException]
-  /// surfaced as an error event.
   Stream<String> generateRawStream(
     String prompt, {
-    String busyMessage = 'Gemini is temporarily busy. Please try again in a moment.',
+    String busyMessage =
+        'Gemini is temporarily busy. Please try again in a moment.',
     String defaultErrorMessage = 'Gemini could not complete the request.',
   }) =>
       _stream(prompt, busyMessage, defaultErrorMessage);
 
-  /// Resolves the model list for the primary → fallback strategy.
-  /// Returns `null` when no API key is configured.
-  List<GenerativeModel>? _resolveModels() {
-    if (_model != null) return <GenerativeModel>[_model!];
-    // Support the existing GOOGLE_API_KEY name as well as the app-specific
-    // GEMINI_API_KEY name so existing local configurations keep working.
-    final apiKey =
-        (dotenv.env['GEMINI_API_KEY'] ?? dotenv.env['GOOGLE_API_KEY'])?.trim();
-    if (apiKey == null || apiKey.isEmpty || apiKey == 'YOUR_KEY') {
-      return null;
-    }
+  String? _resolveDevApiKey() {
+    if (kReleaseMode) return null;
+    final key = (_devGeminiApiKey.isNotEmpty
+            ? _devGeminiApiKey
+            : _devGoogleApiKey)
+        .trim();
+    if (key.isEmpty || key == 'YOUR_KEY') return null;
+    return key;
+  }
+
+  /// Resolves local direct models ONLY when an explicit test [model] or
+  /// non-bundled `--dart-define` developer key was provided.
+  List<GenerativeModel>? _resolveLocalModels({bool jsonMode = true}) {
+    final injected = _model;
+    if (injected != null) return <GenerativeModel>[injected];
+    final apiKey = _resolveDevApiKey();
+    if (apiKey == null) return null;
     return <GenerativeModel>[
-      _createModel('gemini-3.5-flash', apiKey),
-      // A lower-demand model keeps recommendations available when the
-      // primary Flash endpoint is temporarily at capacity.
-      _createModel('gemini-3.5-flash-lite', apiKey),
+      jsonMode
+          ? _createModel('gemini-3.5-flash', apiKey)
+          : _createStreamingModel('gemini-3.5-flash', apiKey),
+      jsonMode
+          ? _createModel('gemini-3.5-flash-lite', apiKey)
+          : _createStreamingModel('gemini-3.5-flash-lite', apiKey),
     ];
   }
 
   /// Shared transport used by every AI Hub feature.
-  ///
-  /// 1. Resolves the configured Gemini models (or throws a configuration
-  ///    exception when the API key is missing).
-  /// 2. Tries the primary model, falling back to the lite variant.
-  /// 3. Retries each model once on transient 503 / high-demand errors.
-  /// 4. Hands the raw response text to the caller-supplied [parser].
   Future<T> _request<T>({
     required String prompt,
     required T Function(String?) parser,
     required String busyMessage,
+    String? responseMimeType,
     String defaultErrorMessage = 'Gemini could not complete the request.',
   }) async {
-    final models = _resolveModels();
-    if (models == null) {
-      throw const GeminiConfigurationException(
-        'Gemini API key is missing. Add GEMINI_API_KEY or GOOGLE_API_KEY to .env and restart the app.',
+    final localModels = _resolveLocalModels(jsonMode: responseMimeType != null);
+    if (localModels != null) {
+      GenerativeAIException? lastError;
+      for (final model in localModels) {
+        for (var attempt = 0; attempt < 2; attempt++) {
+          try {
+            final response =
+                await model.generateContent([Content.text(prompt)]);
+            return parser(response.text);
+          } on GenerativeAIException catch (error) {
+            lastError = error;
+            if (!_isTemporaryUnavailable(error) || attempt == 1) break;
+            await Future<void>.delayed(Duration(seconds: attempt + 1));
+          } on FormatException catch (error) {
+            throw GeminiRequestException(
+                'Gemini returned an unreadable response: ${error.message}');
+          }
+        }
+      }
+
+      if (lastError != null && _isTemporaryUnavailable(lastError)) {
+        throw GeminiRequestException(busyMessage);
+      }
+      throw GeminiRequestException(
+        '$defaultErrorMessage ${lastError?.message ?? 'Unknown error'}',
       );
     }
 
-    GenerativeAIException? lastError;
-    for (final model in models) {
-      for (var attempt = 0; attempt < 2; attempt++) {
-        try {
-          final response =
-              await model.generateContent([Content.text(prompt)]);
-          return parser(response.text);
-        } on GenerativeAIException catch (error) {
-          lastError = error;
-          if (!_isTemporaryUnavailable(error) || attempt == 1) break;
-          await Future<void>.delayed(Duration(seconds: attempt + 1));
-        } on FormatException catch (error) {
-          throw GeminiRequestException(
-              'Gemini returned an unreadable response: ${error.message}');
-        }
+    // Primary path: authenticated Cloud Function proxy (`aiGenerate`).
+    final caller = _functionCaller ?? AdminCloudFunctions.instance.call;
+    try {
+      final result = await caller(
+        'aiGenerate',
+        parameters: <String, dynamic>{
+          'prompt': prompt,
+          if (responseMimeType != null) 'responseMimeType': responseMimeType,
+        },
+      );
+      final text = result['text']?.toString();
+      return parser(text);
+    } on FirebaseFunctionsException catch (error) {
+      if (error.code == 'failed-precondition') {
+        throw GeminiConfigurationException(
+          error.message ??
+              'Gemini AI is not configured on the server. Contact an administrator.',
+        );
       }
+      if (error.code == 'unavailable' || error.code == 'resource-exhausted') {
+        throw GeminiRequestException(busyMessage);
+      }
+      if (error.code == 'unauthenticated') {
+        throw const GeminiRequestException(
+          'Please sign in to use ScholarBird AI features.',
+        );
+      }
+      throw GeminiRequestException(
+        '$defaultErrorMessage ${error.message ?? error.code}',
+      );
+    } on FormatException catch (error) {
+      throw GeminiRequestException(
+          'Gemini returned an unreadable response: ${error.message}');
+    } catch (error) {
+      throw GeminiRequestException('$defaultErrorMessage $error');
     }
-
-    if (lastError != null && _isTemporaryUnavailable(lastError)) {
-      throw GeminiRequestException(busyMessage);
-    }
-    throw GeminiRequestException(
-      '$defaultErrorMessage ${lastError?.message ?? 'Unknown error'}',
-    );
   }
 
   GenerativeModel _createModel(String modelName, String apiKey) =>
@@ -140,70 +206,54 @@ class GeminiService {
             GenerationConfig(responseMimeType: 'application/json'),
       );
 
-  /// Creates a streaming-friendly model variant. We omit the JSON
-  /// response-mime-type that the recommendation path uses, since chat replies
-  /// are plain prose and forcing JSON makes the model wrap every answer in a
-  /// code fence.
   GenerativeModel _createStreamingModel(String modelName, String apiKey) =>
       GenerativeModel(model: modelName, apiKey: apiKey);
 
   /// Streaming transport that mirrors [_request].
-  ///
-  /// Emits each chunk of text Gemini produces. The stream closes cleanly
-  /// when the model finishes, and surfaces a [GeminiRequestException] as a
-  /// [Stream.error] event when every model has been exhausted.
   Stream<String> _stream(
     String prompt,
     String busyMessage,
     String defaultErrorMessage,
   ) async* {
-    final streamingModels = _resolveStreamingModels();
-    if (streamingModels == null) {
-      throw const GeminiConfigurationException(
-        'Gemini API key is missing. Add GEMINI_API_KEY or GOOGLE_API_KEY to .env and restart the app.',
+    final streamingModels = _resolveLocalModels(jsonMode: false);
+    if (streamingModels != null) {
+      GenerativeAIException? lastError;
+      for (final model in streamingModels) {
+        for (var attempt = 0; attempt < 2; attempt++) {
+          try {
+            final stream = model.generateContentStream([Content.text(prompt)]);
+            await for (final chunk in stream) {
+              final text = chunk.text;
+              if (text != null && text.isNotEmpty) {
+                yield text;
+              }
+            }
+            return;
+          } on GenerativeAIException catch (error) {
+            lastError = error;
+            if (!_isTemporaryUnavailable(error) || attempt == 1) break;
+            await Future<void>.delayed(Duration(seconds: attempt + 1));
+          }
+        }
+      }
+
+      if (lastError != null && _isTemporaryUnavailable(lastError)) {
+        throw GeminiRequestException(busyMessage);
+      }
+      throw GeminiRequestException(
+        '$defaultErrorMessage ${lastError?.message ?? 'Unknown error'}',
       );
     }
 
-    GenerativeAIException? lastError;
-    for (final model in streamingModels) {
-      for (var attempt = 0; attempt < 2; attempt++) {
-        try {
-          final stream = model.generateContentStream([Content.text(prompt)]);
-          await for (final chunk in stream) {
-            final text = chunk.text;
-            if (text != null && text.isNotEmpty) {
-              yield text;
-            }
-          }
-          return;
-        } on GenerativeAIException catch (error) {
-          lastError = error;
-          if (!_isTemporaryUnavailable(error) || attempt == 1) break;
-          await Future<void>.delayed(Duration(seconds: attempt + 1));
-        }
-      }
-    }
-
-    if (lastError != null && _isTemporaryUnavailable(lastError)) {
-      throw GeminiRequestException(busyMessage);
-    }
-    throw GeminiRequestException(
-      '$defaultErrorMessage ${lastError?.message ?? 'Unknown error'}',
+    final fullText = await _request<String>(
+      prompt: prompt,
+      parser: (text) => text ?? '',
+      busyMessage: busyMessage,
+      defaultErrorMessage: defaultErrorMessage,
     );
-  }
-
-  /// Resolves the streaming model list. Mirrors [_resolveModels] but uses
-  /// non-JSON models so chat replies are unforced plain text.
-  List<GenerativeModel>? _resolveStreamingModels() {
-    final apiKey =
-        (dotenv.env['GEMINI_API_KEY'] ?? dotenv.env['GOOGLE_API_KEY'])?.trim();
-    if (apiKey == null || apiKey.isEmpty || apiKey == 'YOUR_KEY') {
-      return null;
+    if (fullText.isNotEmpty) {
+      yield fullText;
     }
-    return <GenerativeModel>[
-      _createStreamingModel('gemini-3.5-flash', apiKey),
-      _createStreamingModel('gemini-3.5-flash-lite', apiKey),
-    ];
   }
 
   bool _isTemporaryUnavailable(GenerativeAIException error) {

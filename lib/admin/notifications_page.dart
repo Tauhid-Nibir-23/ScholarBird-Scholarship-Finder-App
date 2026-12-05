@@ -138,7 +138,7 @@ class _NotificationsPageState extends State<NotificationsPage> {
         final c = _countryCtrl.text.trim();
         return {
           'type': 'country',
-          'label': 'Country: $c',
+          'label': 'Country: —',
           'query': <String, Object?>{'country': c},
         };
       case _Audience.testUser:
@@ -506,8 +506,8 @@ class _NotificationsPageState extends State<NotificationsPage> {
         return 'Free users';
       case _Audience.country:
         return _countryCtrl.text.trim().isEmpty
-            ? 'Country: ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â'
-            : 'Country: ${_countryCtrl.text.trim()}';
+            ? '—'
+            : 'Country: —';
       case _Audience.testUser:
         return _testEmailCtrl.text.trim().isEmpty
             ? 'Test user'
@@ -935,8 +935,8 @@ class _NotificationRow extends StatelessWidget {
     final status = data['status']?.toString() ?? 'pending';
     final audience = data['audience'] is Map
         ? data['audience']['label']?.toString() ??
-            'ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â'
-        : 'ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â';
+            '—'
+        : '—';
     final dynamic ts = data['createdAt'];
     DateTime? created;
     if (ts is Timestamp) created = ts.toDate();

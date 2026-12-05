@@ -209,7 +209,8 @@ void main() {
   group('ModerationActionRunner.validate — neutral transitions', () {
     test('open and inReview accept any non-resolution action', () {
       final openAction = ModerationAction(targetStatus: ReportStatus.open);
-      final reviewAction = ModerationAction(targetStatus: ReportStatus.inReview);
+      final reviewAction =
+          ModerationAction(targetStatus: ReportStatus.inReview);
 
       for (final action in [openAction, reviewAction]) {
         expect(

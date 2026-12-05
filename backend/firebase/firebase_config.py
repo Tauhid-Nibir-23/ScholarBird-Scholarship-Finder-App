@@ -88,15 +88,43 @@ def _load_dotenv_once() -> None:
 # Credential resolution
 # ---------------------------------------------------------------------------
 
-def _resolve_credentials_path() -> str:
-    """Return the absolute service-account JSON path.
+def _warn_if_inside_app_tree(path: Path) -> None:
+    """Warn when a service-account file sits inside repository app/asset paths."""
+    normalized = str(path.resolve()).replace("\\", "/").lower()
+    risky_markers = ("/android/", "/apps/", "/assets/", "/packages/", "/lib/")
+    if any(marker in normalized for marker in risky_markers):
+        _logger.warning(
+            "Security notice: FIREBASE_CREDENTIALS_PATH (%s) resides inside an "
+            "application/asset subtree. Move service-account keys outside the "
+            "repository and Android/Flutter directories.",
+            path.name,
+        )
+
+
+def _should_use_adc() -> bool:
+    """Return True when Workload Identity / Application Default Credentials are enabled."""
+    flag = (
+        os.getenv("FIREBASE_USE_ADC")
+        or os.getenv("USE_APPLICATION_DEFAULT_CREDENTIALS")
+        or ""
+    ).strip().lower()
+    if flag in {"1", "true", "yes", "on"}:
+        return True
+    if os.getenv("K_SERVICE") or os.getenv("FUNCTION_TARGET"):
+        return True
+    return False
+
+
+def _resolve_credentials_path() -> Optional[str]:
+    """Return the service-account JSON path or None when ADC should be used.
 
     Returns:
-        Path string suitable for :func:`firebase_admin.credentials.Certificate`.
+        Path string suitable for :func:`firebase_admin.credentials.Certificate`,
+        or ``None`` when :func:`firebase_admin.credentials.ApplicationDefault`
+        is explicitly enabled.
 
     Raises:
-        ConfigurationError: When no path is configured or the file
-            does not exist.
+        ConfigurationError: When neither ADC nor a valid JSON path is configured.
     """
     _load_dotenv_once()
 
@@ -109,10 +137,22 @@ def _resolve_credentials_path() -> str:
         raw = settings.firebase_credentials_path
 
     if raw is None or not str(raw).strip():
+        gac = os.getenv("GOOGLE_APPLICATION_CREDENTIALS", "").strip()
+        if gac:
+            gac_path = Path(gac).expanduser()
+            if not gac_path.is_file():
+                raise ConfigurationError(
+                    "GOOGLE_APPLICATION_CREDENTIALS does not point to an "
+                    f"existing file: {gac_path}"
+                )
+            _warn_if_inside_app_tree(gac_path)
+            return None
+        if _should_use_adc():
+            return None
         raise ConfigurationError(
-            "FIREBASE_CREDENTIALS_PATH is not set. Configure the path "
-            "to your Firebase service-account JSON via environment "
-            "variable or .env before running the uploader."
+            "FIREBASE_CREDENTIALS_PATH is not set. Configure external "
+            "credentials via FIREBASE_CREDENTIALS_PATH, GOOGLE_APPLICATION_CREDENTIALS, "
+            "or FIREBASE_USE_ADC=true (Application Default Credentials / Workload Identity)."
         )
 
     path = Path(raw).expanduser()
@@ -122,6 +162,7 @@ def _resolve_credentials_path() -> str:
             "Verify FIREBASE_CREDENTIALS_PATH points to an existing "
             "service-account JSON file."
         )
+    _warn_if_inside_app_tree(path)
     return str(path)
 
 
@@ -181,14 +222,19 @@ def get_firebase_app() -> Any:
     db_id = _resolve_database_id()
 
     try:
-        credential = credentials.Certificate(creds_path)
+        if creds_path is None:
+            credential = credentials.ApplicationDefault()
+            auth_mode = "ADC/WorkloadIdentity"
+        else:
+            credential = credentials.Certificate(creds_path)
+            auth_mode = Path(creds_path).name
         _app_instance = firebase_admin.initialize_app(
             credential,
             {"databaseURL": None},
         )
         _logger.info(
-            "Firebase Admin initialised (credentials=%s, database=%s)",
-            creds_path,
+            "Firebase Admin initialised (auth_mode=%s, database=%s)",
+            auth_mode,
             db_id,
         )
         return _app_instance

@@ -204,10 +204,11 @@ class MentorImageService {
     required String mentorId,
     required Uint8List bytes,
   }) async {
+    const maxBytes = 5 * 1024 * 1024;
+    if (bytes.isEmpty || bytes.length > maxBytes) {
+      throw StateError('Portrait image must be under 5 MB.');
+    }
     final path = _objectPath(mentorId);
-    // ignore: avoid_print
-    print('[Supabase] reference upload → bucket=$bucketName path=$path '
-        'keyPrefix=${SupabaseConfig.anonKey.substring(0, SupabaseConfig.anonKey.length < 12 ? SupabaseConfig.anonKey.length : 12)}...');
     await _uploadOrReplace(
       path: path,
       bytes: bytes,

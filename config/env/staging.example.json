@@ -1,0 +1,12 @@
+{
+  "APP_ENV": "staging",
+  "ENABLE_DEMO_FEATURES": "false",
+  "FIREBASE_PROJECT_ID": "scholarbird-staging-replace-me",
+  "FUNCTIONS_REGION": "us-central1",
+  "FIREBASE_WEB_API_KEY": "replace-with-staging-web-api-key",
+  "FIREBASE_AUTH_DOMAIN": "scholarbird-staging-replace-me.firebaseapp.com",
+  "FIREBASE_MESSAGING_SENDER_ID": "replace-with-staging-sender-id",
+  "FIREBASE_APP_ID": "replace-with-staging-web-app-id",
+  "SUPABASE_URL": "https://replace-with-staging-ref.supabase.co",
+  "SUPABASE_ANON_KEY": "replace-with-staging-supabase-anon-key"
+}

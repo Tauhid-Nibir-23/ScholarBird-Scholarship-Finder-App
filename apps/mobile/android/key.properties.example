@@ -1,0 +1,7 @@
+# Reference template for Android release signing.
+# Copy to `apps/mobile/android/key.properties` (gitignored) and fill in real values,
+# or supply SCHOLARBIRD_KEYSTORE_PATH / PASSWORD / ALIAS / KEY_PASSWORD via CI secrets.
+#storeFile=../../../../../path/to/scholarbird-upload.jks
+#storePassword=CHANGE_ME
+#keyAlias=scholarbird-upload
+#keyPassword=CHANGE_ME

@@ -21,7 +21,8 @@ const _narrowSize = Size(480, 900);
 /// Test subclass that swaps each destination page for an inert
 /// `Text` placeholder so the shell can be pumped without Firebase.
 class _TestModeratorShell extends StatelessWidget {
-  const _TestModeratorShell({this.initialDestination = ModeratorDestination.home});
+  const _TestModeratorShell(
+      {this.initialDestination = ModeratorDestination.home});
 
   final ModeratorDestination initialDestination;
 
@@ -44,7 +45,13 @@ void main() {
         .toList(growable: false);
     expect(
       labels,
-      const <String>['Home', 'Scholarships', 'Applications', 'Community', 'Profile'],
+      const <String>[
+        'Home',
+        'Scholarships',
+        'Applications',
+        'Community',
+        'Profile'
+      ],
     );
     // Every spec has both an icon and a selectedIcon.
     for (final spec in ModeratorDestinationSpec.all) {

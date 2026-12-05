@@ -1,4 +1,4 @@
-/// Reference Point â€” searchable faculty directory reachable from the navigation
+/// Reference Point — searchable faculty directory reachable from the navigation
 /// drawer. The screen deliberately depends on the [Mentor] model only, so the
 /// underlying data source can move from the bundled `sampleMentors` list to a
 /// Firestore collection without UI changes.

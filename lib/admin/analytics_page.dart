@@ -193,7 +193,7 @@ class AnalyticsPage extends StatelessWidget {
                                             'Unnamed user'),
                                         subtitle: Text(
                                             data['email']?.toString() ??
-                                                'Ã¢â‚¬â€'),
+                                                '—'),
                                         trailing:
                                             Text(_dateLabel(data['createdAt'])),
                                       );
@@ -232,7 +232,7 @@ DateTime _createdAt(Map<String, dynamic> data) {
 }
 
 String _dateLabel(dynamic value) {
-  if (value is! Timestamp) return 'Ã¢â‚¬â€';
+  if (value is! Timestamp) return '—';
   final date = value.toDate();
   return '${date.day.toString().padLeft(2, '0')}/${date.month.toString().padLeft(2, '0')}/${date.year}';
 }

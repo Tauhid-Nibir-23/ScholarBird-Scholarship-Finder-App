@@ -1,24 +1,25 @@
-/// Centralised Supabase configuration. Values are sourced from the
-/// `.env` file when available, with hard-coded fallbacks so the app
-/// keeps working on platforms (notably Flutter web) where `.env` is not
-/// automatically bundled.
+/// Centralised Supabase configuration. Values can be overridden at build time
+/// via `--dart-define=SUPABASE_URL=...` / `--dart-define=SUPABASE_ANON_KEY=...`,
+/// with the ScholarBird project publishable fallbacks baked in so mobile, web,
+/// and desktop builds work out of the box without bundling `.env` assets.
 ///
 /// The legacy `anon` JWT (starts with `eyJhbGciOi...`) is used because
 /// `supabase_flutter` predates full support for the new
 /// `sb_publishable_...` format.
 library;
 
-import 'package:flutter_dotenv/flutter_dotenv.dart';
-
 /// Supabase project credentials and bucket names.
 class SupabaseConfig {
   const SupabaseConfig._();
 
+  static const String _envUrl = String.fromEnvironment('SUPABASE_URL');
+  static const String _envAnonKey = String.fromEnvironment('SUPABASE_ANON_KEY');
+
   /// Project URL (e.g. `https://xyz.supabase.co`).
-  static String get url => dotenv.maybeGet('SUPABASE_URL') ?? _url;
+  static String get url => _envUrl.isNotEmpty ? _envUrl : _url;
 
   /// Legacy `anon` JWT used by the Flutter SDK.
-  static String get anonKey => dotenv.maybeGet('SUPABASE_ANON_KEY') ?? _anonKey;
+  static String get anonKey => _envAnonKey.isNotEmpty ? _envAnonKey : _anonKey;
 
   /// Storage bucket that holds user-uploaded documents.
   static const String documentsBucket = 'documents';

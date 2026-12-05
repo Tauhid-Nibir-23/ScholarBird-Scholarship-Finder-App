@@ -1,0 +1,7 @@
+{
+  "APP_ENV": "production",
+  "ENABLE_DEMO_FEATURES": "false",
+  "FIREBASE_PROJECT_ID": "scholarbird-6b7f3",
+  "FUNCTIONS_REGION": "us-central1",
+  "SUPABASE_URL": "https://unhqqupfesjhjzjioweg.supabase.co"
+}

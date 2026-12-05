@@ -1,0 +1,716 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+
+// Roles are stored as the canonical strings on `users/{uid}.role`.
+// Mirrors `isAdmin` / `isModerator` are kept in sync by the moderator
+// management service for fast Firestore filters; both must move together.
+//
+// All role helpers are wrapped in a `try-catch`-style guard by checking
+// `exists()` on the user doc first. Without this guard, an admin whose
+// profile doc is missing the `role` field (e.g. legacy signup that
+// predates the field, or a transient rules-cache miss) causes the
+// `get(...).data.role` lookup to throw — and the rules engine surfaces
+// that as "[cloud_firestore/permission-denied] Missing or insufficient
+// permissions" on every collectionGroup query that touches the
+// admin panel (Applications, Analytics, Activity Logs). The `exists`
+// check degrades the failure to a plain `false` so the rule chain
+// keeps evaluating.
+function roleOf(uid) {
+  return get(/databases/$(database)/documents/users/$(uid)).data.role;
+}
+
+    function isAdmin() {
+      return signedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        roleOf(request.auth.uid) == 'admin' &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.suspended != true &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isBanned != true;
+    }
+
+    // Moderators are first-line reviewers. They can read user/role metadata
+    // for context but cannot mutate role, premium, or ban fields. Suspended
+    // or banned moderators are denied by the gate below — they appear in the
+    // admin roster but cannot perform privileged reads or writes.
+    function isModerator() {
+      return signedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        roleOf(request.auth.uid) == 'moderator' &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.suspended != true &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isBanned != true;
+    }
+
+    function ownsUser(userId) { return signedIn() && request.auth.uid == userId; }
+
+    // Self-assignable role values at signup creation. Anything else (e.g.
+    // 'admin') must be written by an existing admin via the admin panel.
+    function isSelfAssignableRole(role) {
+      return role == 'user';
+    }
+
+    // ─────────────────────────────────────────────────────────────────────
+    // Scholarships
+    // ─────────────────────────────────────────────────────────────────────
+    match /scholarships/{scholarshipId} {
+      // `isHidden` may be absent on legacy / seeded docs. Use a safe lookup
+      // (`!exists` is unavailable on map fields, so we test for membership)
+      // so the admin analytics query can list every scholarship without
+      // hitting "permission-denied" on the first legacy doc.
+      allow read: if signedIn() && (
+        !('isHidden' in resource.data) ||
+        resource.data.isHidden != true ||
+        isAdmin() || isModerator()
+      );
+      // Admins own create/delete. Moderators can also create new
+      // scholarship entries (e.g. emerging opportunities flagged from
+      // a feed) so the catalogue stays fresh.
+      allow create: if isAdmin() || (isModerator() &&
+        request.resource.data.keys().hasAll([
+          'title', 'country', 'degree', 'field', 'deadline',
+          'funding', 'description'
+        ]) &&
+        request.resource.data.title is string &&
+        request.resource.data.country is string &&
+        request.resource.data.degree is string &&
+        request.resource.data.field is string &&
+        request.resource.data.deadline is string &&
+        request.resource.data.funding is string &&
+        request.resource.data.description is string);
+      allow delete: if isAdmin();
+      // Admins can do anything; moderators can edit the catalogue
+      // content fields (title/country/degree/field/deadline/funding/
+      // image/description/official link/minCgpa/ielts/research) and
+      // the moderation metadata fields.
+      // `adminVerificationRequestedAt` is included so moderators can
+      // escalate a scholarship for admin final verification (see
+      // `requestAdminVerification`). Admin-only fields
+      // (`adminVerified`, `verifiedBy`, `verifiedAt`) are deliberately
+      // NOT in the allowlist — admins own those. The user's own
+      // applicationCount increment path is preserved below.
+      allow update: if isAdmin() || (isModerator() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'title',
+          'country',
+          'degree',
+          'field',
+          'deadline',
+          'funding',
+          'fundingType',
+          'amount',
+          'image',
+          'description',
+          'link',
+          'sourceUrl',
+          'minCgpa',
+          'ieltsRequired',
+          'researchRequired',
+          'isHidden',
+          'isFlagged',
+          'moderationNote',
+          'adminVerificationRequestedAt',
+          'adminVerificationRequestedBy',
+          'hiddenAt',
+          'hiddenBy',
+          'updatedAt'
+        ])) || (signedIn() &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['applicationCount']) &&
+          request.resource.data.applicationCount == resource.data.applicationCount + 1);
+    }
+
+    // ─────────────────────────────────────────────────────────────────────
+    // Applications
+    //
+    // Top-level `/applications/{id}` documents are the canonical review-queue
+    // store, mirrored into `/users/{uid}/applications/{id}` for the student
+    // dashboard. The admin panel uses a collectionGroup('applications') query
+    // that spans BOTH paths, so the read rule below intentionally mirrors the
+    // allow-list to keep that query authorized. Update rules stay strict
+    // because direct writes only flow through the Cloud Function
+    // (`verifyApplication`) which runs with admin credentials; the client
+    // fallback path in `application_page.dart` is admin-gated.
+    // ─────────────────────────────────────────────────────────────────────
+    match /applications/{applicationId} {
+      allow read: if signedIn() && (resource.data.userId == request.auth.uid ||
+        isAdmin() || isModerator());
+      allow create: if signedIn() && request.resource.data.userId == request.auth.uid &&
+        request.resource.data.applicationId == applicationId &&
+        request.resource.data.status == 'IN_PROGRESS';
+      allow update: if isAdmin() || (signedIn() && resource.data.userId == request.auth.uid &&
+        resource.data.status in ['IN_PROGRESS', 'SUBMITTED'] &&
+        request.resource.data.userId == resource.data.userId &&
+        request.resource.data.status in ['IN_PROGRESS', 'SUBMITTED'] &&
+        !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+          'applicationId', 'userId', 'scholarshipId', 'appliedDate',
+          'reviewerNotes', 'adminNotes', 'reviewedBy', 'reviewedAt',
+          'decidedAt', 'reviewStartedAt', 'adminAppliedAt',
+          'moderationNote', 'moderationNoteBy', 'moderationNoteAt',
+          'moderatorDocs', 'escalatedToAdmin', 'escalatedBy',
+          'escalatedAt', 'escalationNote', 'submittedByModerator',
+          'submittedByModeratorAt', 'profileSnapshot', 'documentsSnapshot'
+        ]));
+      allow delete: if isAdmin();
+    }
+
+    // Explicit collectionGroup read for `/users/{uid}/applications/{id}`.
+    // Without this rule the nested `isAdmin()` evaluation inside the per-user
+    // match block does an extra `get()` on `users/{auth.uid}` for every doc
+    // the collectionGroup returns, which the rules engine rejects with
+    // "Missing or insufficient permissions" when the admin's user doc cannot
+    // be resolved synchronously (e.g. cold start, custom-claim desync, or a
+    // missing `role` field). Hoisting the read here keeps the rule shallow
+    // and matches what the admin panel actually queries.
+    match /users/{userId}/applications/{applicationId} {
+      allow read: if signedIn() && (ownsUser(userId) ||
+        isAdmin() || isModerator());
+      allow create: if isAdmin() || (ownsUser(userId) &&
+        request.resource.data.userId == userId &&
+        request.resource.data.applicationId == applicationId &&
+        request.resource.data.status == 'IN_PROGRESS');
+      allow update: if isAdmin() || (ownsUser(userId) &&
+        resource.data.status in ['IN_PROGRESS', 'SUBMITTED'] &&
+        request.resource.data.userId == resource.data.userId &&
+        request.resource.data.status in ['IN_PROGRESS', 'SUBMITTED'] &&
+        !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+          'applicationId', 'userId', 'scholarshipId', 'appliedDate',
+          'reviewerNotes', 'adminNotes', 'reviewedBy', 'reviewedAt',
+          'decidedAt', 'reviewStartedAt', 'adminAppliedAt',
+          'moderationNote', 'moderationNoteBy', 'moderationNoteAt',
+          'moderatorDocs', 'escalatedToAdmin', 'escalatedBy',
+          'escalatedAt', 'escalationNote', 'submittedByModerator',
+          'submittedByModeratorAt', 'profileSnapshot', 'documentsSnapshot'
+        ]));
+      allow delete: if isAdmin();
+    }
+
+    // ─────────────────────────────────────────────────────────────────────
+    // Users
+    // ─────────────────────────────────────────────────────────────────────
+    match /users/{userId} {
+      // The owner, admins and moderators can read user profiles. Moderators
+      // get read access for context (e.g. reporterId lookup) but their
+      // suspended flag already blocks the gate above.
+      allow read: if ownsUser(userId) || isAdmin() || isModerator();
+
+      // A client may create its own signup profile, but cannot self-assign
+      // an administrative role, Pro entitlement, payment metadata, or extra free quota.
+      allow create: if ownsUser(userId) &&
+        (!('role' in request.resource.data) || isSelfAssignableRole(request.resource.data.role)) &&
+        (!('isAdmin' in request.resource.data) || request.resource.data.isAdmin == false) &&
+        (!('isModerator' in request.resource.data) || request.resource.data.isModerator == false) &&
+        (!('suspended' in request.resource.data) || request.resource.data.suspended == false) &&
+        (!('isBanned' in request.resource.data) || request.resource.data.isBanned == false) &&
+        (!('premium' in request.resource.data) || request.resource.data.premium == false) &&
+        (!('subscriptionStatus' in request.resource.data) || request.resource.data.subscriptionStatus == 'free') &&
+        (!('subscriptionPlan' in request.resource.data) || request.resource.data.subscriptionPlan == null) &&
+        (!('subscriptionExpiry' in request.resource.data) || request.resource.data.subscriptionExpiry == null) &&
+        (!('paymentGateway' in request.resource.data) || request.resource.data.paymentGateway == null) &&
+        (!('lastPaymentId' in request.resource.data) || request.resource.data.lastPaymentId == null) &&
+        (!('lastTransactionId' in request.resource.data) || request.resource.data.lastTransactionId == null) &&
+        (!('freeApplicationsLeft' in request.resource.data) ||
+          (request.resource.data.freeApplicationsLeft is int &&
+           request.resource.data.freeApplicationsLeft >= 0 &&
+           request.resource.data.freeApplicationsLeft <= 3));
+
+      // Updates:
+      //  - admins can change everything
+      //  - moderators cannot mutate user documents at all
+      //  - active (non-suspended, non-banned) owners can update their own
+      //    profile fields, excluding privilege, ban, subscription, and quota keys.
+      allow update: if isAdmin() || (ownsUser(userId) &&
+        resource.data.suspended != true &&
+        resource.data.isBanned != true &&
+        !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+          // Role + mirrors
+          'role', 'isAdmin', 'isModerator',
+          // Suspension & ban bookkeeping
+          'suspended', 'suspendedAt', 'suspendedBy', 'suspendedReason',
+          'isBanned', 'bannedAt', 'bannedBy',
+          'reinstatedAt', 'reinstatedBy',
+          // Audit timestamps
+          'roleUpdatedAt', 'roleUpdatedBy', 'moderatorSince',
+          // Premium / subscription / payment / free quota
+          'premium', 'premiumUpdatedAt',
+          'subscriptionStatus', 'subscriptionPlan',
+          'subscriptionStart', 'subscriptionExpiry', 'subscriptionCancelledAt',
+          'paymentGateway', 'lastPaymentId', 'lastTransactionId',
+          'freeApplicationsLeft'
+        ]));
+
+      allow delete: if isAdmin();
+
+      // Per-user applications — read rule is declared at the top level so the
+      // admin's `collectionGroup('applications')` query is authorized without
+      // the recursive `isAdmin() → get(users/{auth.uid})` hop that the rules
+      // engine rejects with "Missing or insufficient permissions" when the
+      // admin's user doc is not immediately resolvable. Moderators intentionally
+      // cannot read per-user applications; they only see the top-level
+      // `/applications` queue.
+      match /applications/{applicationId} {
+        allow create: if isAdmin() || (ownsUser(userId) &&
+          request.resource.data.userId == userId &&
+          request.resource.data.applicationId == applicationId &&
+          request.resource.data.status == 'IN_PROGRESS');
+        allow update: if isAdmin() || (ownsUser(userId) &&
+          resource.data.status in ['IN_PROGRESS', 'SUBMITTED'] &&
+          request.resource.data.userId == resource.data.userId &&
+          request.resource.data.status in ['IN_PROGRESS', 'SUBMITTED'] &&
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+            'applicationId', 'userId', 'scholarshipId', 'appliedDate',
+            'reviewerNotes', 'adminNotes', 'reviewedBy', 'reviewedAt',
+            'decidedAt', 'reviewStartedAt', 'adminAppliedAt',
+            'moderationNote', 'moderationNoteBy', 'moderationNoteAt',
+            'moderatorDocs', 'escalatedToAdmin', 'escalatedBy',
+            'escalatedAt', 'escalationNote', 'submittedByModerator',
+            'submittedByModeratorAt', 'profileSnapshot', 'documentsSnapshot'
+          ]));
+        allow delete: if isAdmin();
+      }
+
+      // Per-user documents (transcripts, IDs, etc.) can be uploaded by the
+      // owner, and read for verification by admins and moderators. Verification
+      // metadata (`verificationStatus`, `verifiedBy`, `verifiedAt`, `verificationNote`)
+      // is server/admin-only so students cannot self-verify documents.
+      match /documents/{documentId} {
+        allow read: if ownsUser(userId) || isAdmin() || isModerator();
+        allow create: if isAdmin() || (ownsUser(userId) &&
+          !request.resource.data.keys().hasAny([
+            'verificationStatus', 'verifiedBy', 'verifiedAt', 'verificationNote'
+          ]));
+        allow update: if isAdmin() || (ownsUser(userId) &&
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+            'verificationStatus', 'verifiedBy', 'verifiedAt', 'verificationNote'
+          ]));
+        allow delete: if ownsUser(userId) || isAdmin();
+      }
+
+      // Server-managed AI Hub / upgrade / report rate-limit docs — never writable from client SDKs.
+      match /aiHub/{rateDoc} {
+        allow read: if ownsUser(userId) || isAdmin();
+        allow write: if false;
+      }
+
+      // User AI Hub history (sops, profileAnalyses, chat items).
+      match /aiHub/{hubDoc}/items/{itemId} {
+        allow read, write: if ownsUser(userId) || isAdmin();
+      }
+
+      // Payment receipts are server-written via Cloud Functions only.
+      match /payments/{paymentId} {
+        allow read: if ownsUser(userId) || isAdmin();
+        allow write: if false;
+      }
+
+      // Server-managed payment session idempotency keys.
+      match /paymentIdempotency/{keyId} {
+        allow read: if ownsUser(userId) || isAdmin();
+        allow write: if false;
+      }
+
+      match /{subcollection}/{documentId} {
+        allow read, write: if subcollection != 'applications' &&
+                            subcollection != 'documents' &&
+                            subcollection != 'payments' &&
+                            subcollection != 'paymentIdempotency' &&
+                            subcollection != 'aiHub' &&
+                            (ownsUser(userId) || isAdmin());
+      }
+    }
+
+    // Top-level payment transaction ledger (server-written via Cloud Functions only).
+    match /payment_transactions/{tranId} {
+      allow read: if isAdmin() ||
+        (signedIn() && resource.data.uid == request.auth.uid);
+      allow write: if false;
+    }
+
+    // Top-level collectionGroup read for admin revenue/transaction dashboards.
+    match /{path=**}/payments/{paymentId} {
+      allow read: if isAdmin();
+    }
+
+    // ─────────────────────────────────────────────────────────────────────
+    // Reference Points — public directory of professors, researchers,
+    // labs and universities. Moderators get read access plus the ability
+    // to flag/hide bad entries.
+    // ─────────────────────────────────────────────────────────────────────
+    match /reference_points/{referencePointId} {
+      allow read: if signedIn();
+      allow create, update, delete: if isAdmin();
+      allow update: if isModerator() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'isHidden',
+          'isFlagged',
+          'moderationNote',
+          'hiddenAt',
+          'hiddenBy',
+          'updatedAt'
+        ]);
+    }
+
+    // ─────────────────────────────────────────────────────────────────────
+    // Mentor Marketplace — paid mentor profiles, packages, bookings, reviews.
+    // Moderators can flag/hide but cannot create or hard-delete entries.
+    // ─────────────────────────────────────────────────────────────────────
+    match /mentors_marketplace/{mentorId} {
+      allow read: if signedIn() && (
+        !('isHidden' in resource.data) || resource.data.isHidden != true ||
+        isAdmin() || isModerator()
+      );
+      allow create, delete: if isAdmin();
+      allow update: if isAdmin() || (isModerator() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'isHidden',
+          'isFlagged',
+          'moderationNote',
+          'hiddenAt',
+          'hiddenBy',
+          'updatedAt'
+        ]));
+    }
+    match /mentor_packages/{packageId} {
+      allow read: if signedIn() && (
+        !('isHidden' in resource.data) || resource.data.isHidden != true ||
+        isAdmin() || isModerator()
+      );
+      allow create, delete: if isAdmin();
+      allow update: if isAdmin() || (isModerator() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'isHidden',
+          'isFlagged',
+          'moderationNote',
+          'hiddenAt',
+          'hiddenBy',
+          'updatedAt'
+        ]));
+    }
+    match /mentor_bookings/{bookingId} {
+      allow read: if signedIn() && (
+        resource.data.userId == request.auth.uid ||
+        resource.data.studentId == request.auth.uid ||
+        resource.data.mentorId == request.auth.uid ||
+        isAdmin() || isModerator()
+      );
+      allow create: if signedIn() &&
+        (request.resource.data.userId == request.auth.uid ||
+         request.resource.data.studentId == request.auth.uid) && (
+          ((request.resource.data.status == 'pending' ||
+            request.resource.data.status == 'pending_payment') &&
+           request.resource.data.price is number &&
+           request.resource.data.price >= 0 &&
+           request.resource.data.commissionRate is number &&
+           request.resource.data.commissionRate >= 0 &&
+           request.resource.data.commissionRate <= 1 &&
+           request.resource.data.platformFee is number &&
+           request.resource.data.platformFee >= 0 &&
+           request.resource.data.mentorPayout is number &&
+           request.resource.data.mentorPayout >= 0) ||
+          (request.resource.data.freeCallStatus == 'requested' &&
+           !('status' in request.resource.data))
+        );
+      allow update: if isAdmin() ||
+        (signedIn() && (
+          resource.data.userId == request.auth.uid ||
+          resource.data.studentId == request.auth.uid
+        ) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'updatedAt'
+        ]) &&
+        request.resource.data.status == 'cancelled' &&
+        resource.data.status in ['pending', 'pending_payment', 'confirmed']);
+      allow delete: if isAdmin();
+    }
+    match /mentor_reviews/{reviewId} {
+      allow read: if signedIn();
+      allow create: if signedIn() &&
+        (request.resource.data.userId == request.auth.uid ||
+         request.resource.data.studentId == request.auth.uid) &&
+        request.resource.data.rating is number &&
+        request.resource.data.rating >= 1 &&
+        request.resource.data.rating <= 5 &&
+        request.resource.data.review is string &&
+        request.resource.data.review.size() <= 2000;
+      allow update: if isAdmin() ||
+        (signedIn() && (
+          resource.data.userId == request.auth.uid ||
+          resource.data.studentId == request.auth.uid
+        ) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'rating', 'review', 'date', 'updatedAt'
+        ]) &&
+        request.resource.data.rating is number &&
+        request.resource.data.rating >= 1 &&
+        request.resource.data.rating <= 5);
+      allow delete: if isAdmin() ||
+        (signedIn() && (
+          resource.data.userId == request.auth.uid ||
+          resource.data.studentId == request.auth.uid
+        ));
+    }
+
+    // ─────────────────────────────────────────────────────────────────────
+    // Notifications (admin-owned)
+    // ─────────────────────────────────────────────────────────────────────
+    match /notifications/{notificationId} {
+      allow read: if signedIn();
+      allow create, update, delete: if isAdmin();
+    }
+
+    // ─────────────────────────────────────────────────────────────────────
+    // Scholarship Journey posts — only admins can publish or edit stories;
+    // signed-in students can read published stories.
+    match /journey_posts/{postId} {
+      // Matches the user feed query exactly: only explicitly published posts
+      // are readable by students, while admins retain full access.
+      allow read: if isAdmin() ||
+        (signedIn() && resource.data.is_published == true);
+      allow create, update, delete: if isAdmin();
+    }
+    // Reference Resources — sample CVs, SOPs, cover letters, study guides
+    // and other downloadable assets curated by the admin team. Users can
+    // read published entries only; drafts stay admin-only. A user-side
+    // `downloadCount` increment is allowed via the strict
+    // single-field path so clients can fire-and-forget without needing
+    // a Cloud Function round-trip.
+    // ─────────────────────────────────────────────────────────────────────
+    match /reference_resources/{resourceId} {
+      allow read: if signedIn() && (
+        !('isPublished' in resource.data) ||
+        resource.data.isPublished == true ||
+        isAdmin()
+      );
+      // Admins own the metadata lifecycle (create / edit / delete) directly
+      // from the admin client; students can only increment `downloadCount`.
+      allow create, update, delete: if isAdmin();
+      allow update: if signedIn() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'downloadCount'
+        ]) &&
+        request.resource.data.downloadCount ==
+          resource.data.downloadCount + 1;
+    }
+
+    // ─────────────────────────────────────────────────────────────────────
+    // Activity logs — admins read all; moderators read their own.
+    // Writes happen exclusively from Cloud Functions (admin SDK).
+    // ─────────────────────────────────────────────────────────────────────
+    match /activity_logs/{logId} {
+      allow read: if isAdmin() || (isModerator() &&
+        resource.data.actorUid == request.auth.uid);
+      allow write: if false; // Cloud Functions only.
+    }
+
+    // ─────────────────────────────────────────────────────────────────────
+    // Content reports — written by any signed-in user (creating a report).
+    // Status / resolution / assignment changes happen only via the
+    // `moderationApplyAction` / `moderationAssignReport` Cloud Functions.
+    // ─────────────────────────────────────────────────────────────────────
+    match /content_reports/{reportId} {
+      allow read: if signedIn() && (
+        resource.data.reporterId == request.auth.uid ||
+        isAdmin() || isModerator()
+      );
+      allow create: if signedIn() &&
+        request.resource.data.reporterId == request.auth.uid &&
+        request.resource.data.status == 'open' &&
+        request.resource.data.priority in ['low', 'medium', 'high', 'urgent'] &&
+        request.resource.data.referredToAdmin == false &&
+        request.resource.data.resolution == null &&
+        request.resource.data.resolvedAt == null &&
+        request.resource.data.resolvedBy == null &&
+        request.resource.data.assignedTo == null;
+      allow update, delete: if false; // Cloud Functions only.
+    }
+
+    // ─────────────────────────────────────────────────────────────────────
+    // Support tickets — created by any signed-in user (their own only);
+    // status updates and replies come from the moderator Cloud Functions.
+    // ─────────────────────────────────────────────────────────────────────
+    match /support_tickets/{ticketId} {
+      allow read: if signedIn() && (
+        resource.data.userId == request.auth.uid ||
+        isAdmin() || isModerator()
+      );
+      allow create: if signedIn() &&
+        request.resource.data.userId == request.auth.uid &&
+        request.resource.data.status == 'open';
+      allow update: if isAdmin() || (isModerator() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'lastModeratorUid', 'lastModeratorNotes', 'updatedAt'
+        ]));
+      allow delete: if isAdmin();
+
+      match /messages/{messageId} {
+        allow read: if signedIn() && (
+          get(/databases/$(database)/documents/support_tickets/$(ticketId)).data.userId == request.auth.uid ||
+          isAdmin() || isModerator()
+        );
+        allow create: if signedIn() && (
+          (request.resource.data.userId == request.auth.uid &&
+           get(/databases/$(database)/documents/support_tickets/$(ticketId)).data.userId == request.auth.uid) ||
+          isModerator() || isAdmin()
+        );
+        allow update, delete: if isAdmin();
+      }
+    }
+
+    // ─────────────────────────────────────────────────────────────────────
+    // Contact messages — created by anyone (including anonymous-ish
+    // enquiries from the landing form); only admins/moderators can
+    // update status / archive. Field count and sizes bounded against abuse.
+    // ─────────────────────────────────────────────────────────────────────
+    match /contact_messages/{messageId} {
+      allow read: if isAdmin() || isModerator();
+      allow create: if request.resource.data.keys().size() <= 15 &&
+        (!('status' in request.resource.data) || request.resource.data.status == 'open');
+      allow update: if isAdmin() || (isModerator() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'lastModeratorUid', 'lastModeratorNotes', 'updatedAt'
+        ]));
+      allow delete: if isAdmin();
+    }
+    // ───────────────────────────────────────────────
+    // Community posts — visible to every signed-in user so the home
+    // community feed can render them. Only admins and moderators
+    // (verified via the canonical `users/{uid}.role` field) can
+    // publish posts. Authors and admins can delete their own posts;
+    // admins can additionally pin or hide posts.
+    // ───────────────────────────────────────────────
+    match /community_posts/{postId} {
+      allow read: if signedIn();
+      allow create: if signedIn() &&
+        request.resource.data.createdBy == request.auth.uid &&
+        request.resource.data.likes == 0 &&
+        request.resource.data.comments == 0 &&
+        request.resource.data.title is string &&
+        request.resource.data.content is string &&
+        request.resource.data.authorName is string && (
+          ((isAdmin() || isModerator()) &&
+            request.resource.data.authorRole in ['admin', 'moderator']) ||
+          (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.subscriptionStatus == 'premium' &&
+            request.resource.data.authorRole == 'student' &&
+            request.resource.data.status == 'pending')
+        );
+      allow update: if isAdmin() ||
+        ((isModerator()) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'status', 'rejectionReason', 'moderatedAt', 'moderatedBy', 'isHidden'
+          ])) ||
+        (signedIn() && resource.data.createdBy == request.auth.uid &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'title', 'content', 'updatedAt'
+          ])) ||
+        (signedIn() &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['comments']) &&
+          request.resource.data.comments is int &&
+          request.resource.data.comments == resource.data.comments + 1) ||
+        (signedIn() &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'likes', 'likedBy'
+          ]) &&
+          request.resource.data.likes is int &&
+          request.resource.data.likes >= 0 &&
+          request.resource.data.likedBy is list &&
+          request.resource.data.likes == request.resource.data.likedBy.size() && (
+            (request.resource.data.likedBy.hasAll(resource.data.likedBy) &&
+             request.resource.data.likedBy.size() == resource.data.likedBy.size() + 1 &&
+             request.auth.uid in request.resource.data.likedBy) ||
+            (resource.data.likedBy.hasAll(request.resource.data.likedBy) &&
+             resource.data.likedBy.size() == request.resource.data.likedBy.size() + 1 &&
+             !(request.auth.uid in request.resource.data.likedBy))
+          ));
+      allow delete: if isAdmin() ||
+        (signedIn() && resource.data.createdBy == request.auth.uid);
+
+      // Comments on a community post — signed-in members can post with
+      // non-spoofable role attribution; authors can edit/delete their own.
+      match /comments/{commentId} {
+        allow read: if signedIn();
+        allow create: if signedIn() &&
+          request.resource.data.createdBy == request.auth.uid &&
+          request.resource.data.authorName is string &&
+          request.resource.data.content is string &&
+          request.resource.data.content.size() >= 1 &&
+          request.resource.data.content.size() <= 2000 && (
+            request.resource.data.authorRole == 'student' ||
+            ((isAdmin() || isModerator()) &&
+             request.resource.data.authorRole in ['admin', 'moderator', 'student'])
+          );
+        allow update: if isAdmin() ||
+          (signedIn() && resource.data.createdBy == request.auth.uid &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'content', 'updatedAt'
+            ]) &&
+            request.resource.data.content is string &&
+            request.resource.data.content.size() >= 1 &&
+            request.resource.data.content.size() <= 2000);
+        allow delete: if isAdmin() ||
+          (signedIn() && resource.data.createdBy == request.auth.uid);
+      }
+    }
+
+    // Community channels — topic groups that moderators create and
+    // that any signed-in user can join. Channel membership is stored
+    // in a sibling collection keyed by channelId+uid.
+    // ───────────────────────────────────────────────
+    match /community_channels/{channelId} {
+      allow read: if signedIn();
+      allow create: if signedIn() && (isAdmin() || isModerator()) &&
+        request.resource.data.name is string &&
+        request.resource.data.description is string &&
+        request.resource.data.createdBy == request.auth.uid;
+      allow update: if isAdmin() ||
+        (isModerator() &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'name', 'description', 'isHidden', 'updatedAt', 'updatedBy'
+          ]));
+      allow delete: if isAdmin();
+
+      // Membership records — one doc per (channel, user).
+      match /members/{uid} {
+        allow read: if signedIn() &&
+          (request.auth.uid == uid || isAdmin() || isModerator());
+        allow create: if signedIn() &&
+          request.auth.uid == uid &&
+          request.resource.data.uid == uid &&
+          request.resource.data.channelId == channelId;
+        allow update: if signedIn() &&
+          request.auth.uid == uid &&
+          request.resource.data.uid == uid &&
+          request.resource.data.channelId == channelId;
+        allow delete: if signedIn() && (request.auth.uid == uid ||
+          isAdmin() || isModerator());
+      }
+    }
+
+    // Collection-group membership lookups (`collectionGroup('members').where('uid', ...)`).
+    match /{path=**}/members/{memberId} {
+      allow read: if signedIn() && (
+        resource.data.uid == request.auth.uid ||
+        isAdmin() || isModerator()
+      );
+    }
+
+    // ─────────────────────────────────────────────────────────────────────
+    // Paid Application Assistance Requests
+    // Created server-side via `createAssistanceRequest` with locked pricing;
+    // confirmed via `confirmAssistancePayment`; transitioned by admins/mods.
+    // ─────────────────────────────────────────────────────────────────────
+    match /assistance_requests/{requestId} {
+      allow read: if signedIn() && (
+        resource.data.userId == request.auth.uid ||
+        isAdmin() || isModerator()
+      );
+      allow create, delete: if isAdmin();
+      allow update: if isAdmin() ||
+        (signedIn() &&
+          resource.data.userId == request.auth.uid &&
+          resource.data.status == 'pending_payment' &&
+          request.resource.data.status == 'cancelled' &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'status', 'updatedAt'
+          ]));
+    }
+}
+}

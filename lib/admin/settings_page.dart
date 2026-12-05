@@ -10,9 +10,9 @@ import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../services/gemini_service.dart';
 import '../services/firestore_collections.dart';
 import '../services/supabase_config.dart';
 import 'admin_ui.dart';
@@ -353,15 +353,17 @@ Future<_ProbeResult> _probeSupabase() async {
 
 Future<_ProbeResult> _probeGemini() async {
   try {
-    final key = (dotenv.env['GEMINI_API_KEY'] ??
-            dotenv.env['GOOGLE_API_KEY'])
-        ?.trim();
-    if (key == null || key.isEmpty || key == 'YOUR_KEY') {
-      return _ProbeResult.warn('Not configured');
+    final configured = await GeminiService()
+        .isConfigured()
+        .timeout(const Duration(seconds: 6));
+    if (!configured) {
+      return _ProbeResult.warn('Proxy not configured');
     }
-    return _ProbeResult.up('Key set');
+    return _ProbeResult.up('Proxy ready');
+  } on TimeoutException {
+    return _ProbeResult.warn('Slow');
   } catch (_) {
-    return _ProbeResult.down('Error');
+    return _ProbeResult.down('Unavailable');
   }
 }
 
@@ -398,11 +400,7 @@ void _showKeysDialog(BuildContext context) {
   final auth = FirebaseAuth.instance;
   final supabaseUrl = SupabaseConfig.url;
   final anon = SupabaseConfig.anonKey;
-  final gemini =
-      (dotenv.env['GEMINI_API_KEY'] ?? dotenv.env['GOOGLE_API_KEY'])?.trim();
-  final geminiStatus = (gemini == null || gemini.isEmpty || gemini == 'YOUR_KEY')
-      ? 'Not set'
-      : '${gemini.substring(0, 4)}…${gemini.substring(gemini.length - 4)}';
+  const geminiStatus = 'Server-side proxy (Cloud Function aiGenerate)';
 
   showDialog<void>(
     context: context,

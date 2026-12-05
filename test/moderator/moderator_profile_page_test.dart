@@ -1,4 +1,4 @@
-﻿/// Widget tests for the moderator profile surface.
+/// Widget tests for the moderator profile surface.
 ///
 /// The profile page itself reads `FirebaseAuth.instance.currentUser` and
 /// the moderator role on every build, which makes it impossible to mount
@@ -51,7 +51,7 @@ void main() {
     });
 
     test('builders produce widgets without throwing', () {
-      // We don't actually mount the deeply-Firebase-backed pages here â€”
+      // We don't actually mount the deeply-Firebase-backed pages here —
       // we just verify the builder closure type is wired up for each
       // entry. The actual navigation is exercised via the route-name
       // contract tested below.
@@ -73,8 +73,7 @@ void main() {
     });
 
     test('falls back to "Tool" for unknown routes', () {
-      expect(moderatorToolTitleForRoute('/moderator/does-not-exist'),
-          'Tool');
+      expect(moderatorToolTitleForRoute('/moderator/does-not-exist'), 'Tool');
       expect(moderatorToolTitleForRoute(''), 'Tool');
     });
 

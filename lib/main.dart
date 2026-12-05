@@ -7,7 +7,6 @@
 
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'admin/admin_dashboard.dart';
@@ -31,12 +30,6 @@ import 'widgets/premium_guard.dart';
 /// Initializes Flutter, Firebase, and app-wide configuration before launch.
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-
-  // GeminiService reads its key only when the advisor is used. Keeping this
-  // non-fatal lets the rest of the app run while a developer configures .env.
-  try {
-    await dotenv.load(fileName: '.env');
-  } catch (_) {}
 
   try {
     await Firebase.initializeApp(

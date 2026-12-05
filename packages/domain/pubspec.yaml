@@ -1,0 +1,15 @@
+name: scholarbird_domain
+description: Pure Dart domain entities, repository interfaces, use cases, and domain services for ScholarBird.
+publish_to: none
+version: 1.0.0
+
+environment:
+  sdk: ^3.6.0
+
+resolution: workspace
+
+dependencies:
+  meta: ^1.15.0
+
+dev_dependencies:
+  test: ^1.25.0

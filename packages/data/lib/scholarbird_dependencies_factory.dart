@@ -1,0 +1,72 @@
+import 'package:scholarbird_core/scholarbird_core.dart';
+
+import 'datasources/functions_transport.dart';
+import 'datasources/linux_rest_backend.dart';
+import 'repositories/cloud_ai_repository.dart';
+import 'repositories/firebase_auth_and_user_repository.dart';
+import 'repositories/firebase_community_mentor_knowledge_repository.dart';
+import 'repositories/firebase_monetization_repository.dart';
+import 'repositories/firebase_notification_and_document_repository.dart';
+import 'repositories/firebase_scholarship_and_application_repository.dart';
+import 'repositories/firebase_subscription_repository.dart';
+
+/// Assembles the full dependency container for Mobile, Web, and Desktop apps.
+class ScholarBirdDependenciesFactory {
+  const ScholarBirdDependenciesFactory._();
+
+  static Future<ScholarBirdDependencies> create({
+    required AppConfig config,
+    String? webApiKey,
+  }) async {
+    LinuxFirebaseRestAdapter? linuxAdapter;
+    if (CrossPlatformFunctionsGateway.usesRestFallback &&
+        config.target == AppPlatformTarget.desktop &&
+        webApiKey != null &&
+        webApiKey.isNotEmpty) {
+      linuxAdapter = LinuxFirebaseRestAdapter(
+        apiKey: webApiKey,
+        projectId: config.firebaseProjectId,
+      );
+      await linuxAdapter.restoreSession();
+    }
+
+    final functionsGateway = CrossPlatformFunctionsGateway(
+      projectId: config.firebaseProjectId,
+      region: config.functionsRegion,
+      idTokenProvider: linuxAdapter != null ? linuxAdapter.getIdToken : null,
+    );
+
+    return ScholarBirdDependencies(
+      config: config,
+      authRepository: FirebaseAuthRepository(linuxAdapter: linuxAdapter),
+      userRepository: FirebaseUserRepository(
+        functionsGateway: functionsGateway,
+        linuxAdapter: linuxAdapter,
+      ),
+      scholarshipRepository:
+          FirebaseScholarshipRepository(linuxAdapter: linuxAdapter),
+      applicationRepository:
+          FirebaseApplicationRepository(functionsGateway: functionsGateway),
+      subscriptionRepository:
+          FirebaseSubscriptionRepository(functionsGateway: functionsGateway),
+      communityRepository: FirebaseCommunityRepository(),
+      mentorRepository: FirebaseMentorRepository(),
+      aiRepository: CloudAiRepository(functionsGateway: functionsGateway),
+      moderationRepository:
+          FirebaseModerationRepository(functionsGateway: functionsGateway),
+      knowledgeRepository: FirebaseKnowledgeRepository(),
+      functionsGateway: functionsGateway,
+      monetizationRepository: FirebaseMonetizationRepository(
+        functionsGateway: functionsGateway,
+      ),
+      paymentGateway: ServerSslCommerzPaymentGateway(
+        functionsGateway: functionsGateway,
+      ),
+      notificationRepository: FirebaseNotificationRepository(),
+      documentRepository: FirebaseUserDocumentRepository(
+        functionsGateway: functionsGateway,
+      ),
+      activityLogRepository: FirebaseAdminActivityLogRepository(),
+    );
+  }
+}

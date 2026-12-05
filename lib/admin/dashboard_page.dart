@@ -139,11 +139,13 @@ class _DashboardStats extends StatelessWidget {
                   (status == 'applied' && data['adminAppliedAt'] == null);
             }).length;
 
-            final approvedCount = applications
-                .where((doc) =>
-                    doc.data()['status']?.toString().toLowerCase() ==
-                    'approved')
-                .length;
+            final approvedCount = applications.where((doc) {
+              final status =
+                  doc.data()['status']?.toString().toLowerCase() ?? '';
+              return status == 'accepted' ||
+                  status == 'approved' ||
+                  status == 'awarded';
+            }).length;
 
             return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
               stream: FirebaseFirestore.instance
@@ -419,8 +421,8 @@ class _RecentApplications extends StatelessWidget {
           );
         }
         final applications = [...?snapshot.data?.docs]..sort((a, b) =>
-            _dateValue(b.data()['appliedAt'])
-                .compareTo(_dateValue(a.data()['appliedAt'])));
+            _dateValue(_appliedTimestamp(b.data()))
+                .compareTo(_dateValue(_appliedTimestamp(a.data()))));
         final top = applications.take(5).toList();
         return AdminSection(
           title: 'Recent applications',
@@ -439,7 +441,7 @@ class _RecentApplications extends StatelessWidget {
                         title: app.data()['title']?.toString() ??
                             'Untitled scholarship',
                         subtitle:
-                            'Applied ${_formatDate(app.data()['appliedAt'])}',
+                            'Applied ${_formatDate(_appliedTimestamp(app.data()))}',
                         trailing: StatusBadge(
                           status: app.data()['status']?.toString() ?? 'pending',
                         ),
@@ -544,6 +546,12 @@ DateTime? _deadlineValue(dynamic value) {
   if (value is String) return DateTime.tryParse(value);
   return null;
 }
+
+dynamic _appliedTimestamp(Map<String, dynamic> data) =>
+    data['appliedAt'] ??
+    data['appliedDate'] ??
+    data['submittedAt'] ??
+    data['createdAt'];
 
 DateTime _dateValue(dynamic value) {
   if (value is Timestamp) return value.toDate();

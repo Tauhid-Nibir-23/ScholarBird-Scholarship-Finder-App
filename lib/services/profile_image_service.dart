@@ -133,10 +133,11 @@ class ProfileImageService {
     required String userUid,
     required Uint8List bytes,
   }) async {
+    const maxBytes = 5 * 1024 * 1024;
+    if (bytes.isEmpty || bytes.length > maxBytes) {
+      throw StateError('Profile image must be under 5 MB.');
+    }
     final path = '$userUid.jpg';
-    // ignore: avoid_print
-    print('[Supabase] profile upload → bucket=$bucketName path=$path '
-        'keyPrefix=${SupabaseConfig.anonKey.substring(0, SupabaseConfig.anonKey.length < 12 ? SupabaseConfig.anonKey.length : 12)}...');
     try {
       await _storage.storage.from(bucketName).uploadBinary(
             path,

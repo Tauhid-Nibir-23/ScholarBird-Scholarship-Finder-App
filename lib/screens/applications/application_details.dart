@@ -95,7 +95,7 @@ class _ApplicationDetailsScreenState extends State<ApplicationDetailsScreen> {
                 onPressed: () => _update('submitted'),
                 child: const Text('Mark as Submitted')),
           const SizedBox(height: 20),
-          Text('Checklist ? $completed / ${_labels.length} Completed',
+          Text('Checklist · $completed / ${_labels.length} Completed',
               style:
                   const TextStyle(fontWeight: FontWeight.w700, color: sbText)),
           ..._labels.entries.map((entry) => CheckboxListTile(

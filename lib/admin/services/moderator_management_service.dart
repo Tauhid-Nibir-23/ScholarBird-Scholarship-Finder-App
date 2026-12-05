@@ -148,7 +148,7 @@ class ModeratorManagementService {
     await _applyRole(uid, UserRole.student);
   }
 
-  /// Promote a user to admin. Provided for completeness â€” admins
+  /// Promote a user to admin. Provided for completeness — admins
   /// are typically created via the auth flow, but this is useful
   /// for fixing accounts that were demoted by mistake.
   Future<void> promoteToAdmin(String uid) async {

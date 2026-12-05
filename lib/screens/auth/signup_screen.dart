@@ -1,8 +1,8 @@
 /// Sign-up screen that creates user accounts and stores profile metadata.
 ///
-/// Public signup is restricted to Student and Moderator accounts. The
-/// Admin role is never created through this flow — admin accounts are
-/// managed via the existing admin Users panel.
+/// Public signup is restricted to Student (`user`) accounts. Moderator and
+/// Admin roles are never self-assigned through public signup — they are
+/// promoted server-side by an existing administrator.
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
@@ -10,20 +10,16 @@ import 'package:flutter/material.dart';
 import '../../services/user_role.dart';
 import 'email_verification_screen.dart';
 
-/// Public roles a new user can sign up as.
+/// Public role a new user can sign up as.
 enum SignUpRole {
   student,
-  moderator,
 }
 
-/// Collects account and (for students) academic profile information for
-/// new users. Accepts an optional [initialRole] so the screen can be
-/// reached directly with a pre-selected role from the login flow.
+/// Collects account and academic profile information for new Student users.
 class SignUpScreen extends StatefulWidget {
   const SignUpScreen({this.initialRole, super.key});
 
-  /// Optional pre-selected role. When omitted, the screen starts with
-  /// its own Student / Moderator chooser.
+  /// Optional initial role retained for caller compatibility.
   final SignUpRole? initialRole;
 
   @override
@@ -60,7 +56,7 @@ class _SignUpScreenState extends State<SignUpScreen> {
     _emailController = TextEditingController();
     _passwordController = TextEditingController();
     _confirmPasswordController = TextEditingController();
-    _selectedRole = widget.initialRole;
+    _selectedRole = SignUpRole.student;
   }
 
   @override
@@ -75,7 +71,7 @@ class _SignUpScreenState extends State<SignUpScreen> {
   @override
   Widget build(BuildContext context) {
     final size = MediaQuery.of(context).size;
-    final role = _selectedRole;
+    final role = _selectedRole ?? SignUpRole.student;
 
     return Scaffold(
       backgroundColor: const Color(0xFFF5F7FB),
@@ -108,77 +104,32 @@ class _SignUpScreenState extends State<SignUpScreen> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 const SizedBox(height: 8),
-                if (role == null)
-                  _buildRoleChooser()
-                else ...[
-                  Text(
-                    'Join ScholarBird Today',
-                    style: const TextStyle(
-                      fontSize: 22,
-                      fontWeight: FontWeight.w600,
-                      color: Color(0xFF1A1A2E),
-                      letterSpacing: -0.3,
-                    ),
+                const Text(
+                  'Join ScholarBird Today',
+                  style: TextStyle(
+                    fontSize: 22,
+                    fontWeight: FontWeight.w600,
+                    color: Color(0xFF1A1A2E),
+                    letterSpacing: -0.3,
                   ),
-                  const SizedBox(height: 8),
-                  Text(
-                    role == SignUpRole.student
-                        ? 'Start your journey towards your dream scholarship'
-                        : 'Create your moderator account',
-                    style: const TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w400,
-                      color: Color(0xFF6B7A95),
-                    ),
+                ),
+                const SizedBox(height: 8),
+                const Text(
+                  'Start your journey towards your dream scholarship',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w400,
+                    color: Color(0xFF6B7A95),
                   ),
-                  SizedBox(height: size.height * 0.04),
-                  _buildForm(role),
-                ],
+                ),
+                SizedBox(height: size.height * 0.04),
+                _buildForm(role),
                 SizedBox(height: size.height * 0.04),
               ],
             ),
           ),
         ),
       ),
-    );
-  }
-
-  Widget _buildRoleChooser() {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        const Text(
-          'Who are you?',
-          style: TextStyle(
-            fontSize: 22,
-            fontWeight: FontWeight.w600,
-            color: Color(0xFF1A1A2E),
-            letterSpacing: -0.3,
-          ),
-        ),
-        const SizedBox(height: 8),
-        const Text(
-          'Pick the type of account you want to create. Admin accounts are not created here.',
-          style: TextStyle(
-            fontSize: 13,
-            color: Color(0xFF6B7A95),
-          ),
-        ),
-        const SizedBox(height: 24),
-        _RoleChoice(
-          icon: Icons.school_outlined,
-          title: 'Student',
-          subtitle: 'Discover scholarships and track applications',
-          onTap: () => setState(() => _selectedRole = SignUpRole.student),
-        ),
-        const SizedBox(height: 12),
-        _RoleChoice(
-          icon: Icons.shield_outlined,
-          title: 'Moderator',
-          subtitle: 'Help moderate the ScholarBird community',
-          onTap: () => setState(() => _selectedRole = SignUpRole.moderator),
-        ),
-      ],
     );
   }
 
@@ -353,32 +304,25 @@ class _SignUpScreenState extends State<SignUpScreen> {
         password: password,
       );
 
-      // Build the user document. Existing student fields are preserved
-      // exactly; the new `role` field is the only added value.
-      final userRole = role == SignUpRole.student
-          ? UserRole.student
-          : UserRole.moderator;
+      // Build the user document. Public signup always creates a base student
+      // ('user') profile; moderator/admin roles are granted server-side.
+      const userRole = UserRole.student;
 
       final Map<String, dynamic> userDoc = <String, dynamic>{
         'name': name,
         'email': email,
         'role': userRole.value,
         'createdAt': Timestamp.now(),
+        'department': _selectedDepartment,
+        'degree': _selectedDegree,
+        'education': _selectedDegree,
+        'cgpa': 0,
+        'country': '',
+        'skills': <String>[],
+        'subscriptionStatus': 'free',
+        'subscriptionExpiry': null,
+        'freeApplicationsLeft': 3,
       };
-
-      if (role == SignUpRole.student) {
-        userDoc.addAll(<String, dynamic>{
-          'department': _selectedDepartment,
-          'degree': _selectedDegree,
-          'education': _selectedDegree,
-          'cgpa': 0,
-          'country': '',
-          'skills': <String>[],
-          'subscriptionStatus': 'free',
-          'subscriptionExpiry': null,
-          'freeApplicationsLeft': 3,
-        });
-      }
 
       await FirebaseFirestore.instance
           .collection('users')
@@ -483,81 +427,6 @@ class _SignUpScreenState extends State<SignUpScreen> {
       return '${firstLine.substring(0, 77)}...';
     }
     return firstLine.isEmpty ? 'Unknown error.' : firstLine;
-  }
-}
-
-class _RoleChoice extends StatelessWidget {
-  const _RoleChoice({
-    required this.icon,
-    required this.title,
-    required this.subtitle,
-    required this.onTap,
-  });
-
-  final IconData icon;
-  final String title;
-  final String subtitle;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return Material(
-      color: Colors.white,
-      borderRadius: BorderRadius.circular(12),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(12),
-        onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: const Color(0xFFE5E7EB), width: 1.5),
-          ),
-          child: Row(
-            children: [
-              Container(
-                width: 48,
-                height: 48,
-                decoration: BoxDecoration(
-                  color: const Color(0xFF5B7AE8).withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Icon(icon, color: const Color(0xFF5B7AE8), size: 24),
-              ),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      title,
-                      style: const TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w700,
-                        color: Color(0xFF1A1A2E),
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      subtitle,
-                      style: const TextStyle(
-                        fontSize: 13,
-                        color: Color(0xFF6B7A95),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const Icon(
-                Icons.arrow_forward_ios_rounded,
-                size: 16,
-                color: Color(0xFF5B7AE8),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
   }
 }
 

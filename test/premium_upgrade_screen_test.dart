@@ -6,45 +6,46 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('SubscriptionModel Tests', () {
-    test('SubscriptionPlan enum attributes are accurate', () {
-      expect(SubscriptionPlan.monthly.id, 'monthly');
+    test('SubscriptionPlan ids align with Cloud Function allowlist', () {
+      // The id values mirror the keys of PREMIUM_PLANS in
+      // functions/index.js -> grantPremiumDemo. The Cloud Function
+      // rejects any plan id outside that allowlist.
+      expect(SubscriptionPlan.monthly.id, 'pro_monthly');
       expect(SubscriptionPlan.monthly.amount, 299);
       expect(SubscriptionPlan.monthly.label, 'Monthly');
+      expect(SubscriptionPlan.monthly.durationDays, 30);
 
-      expect(SubscriptionPlan.sixMonths.id, '6months');
+      expect(SubscriptionPlan.sixMonths.id, 'pro_six_months');
       expect(SubscriptionPlan.sixMonths.amount, 1299);
       expect(SubscriptionPlan.sixMonths.label, '6 Months');
+      expect(SubscriptionPlan.sixMonths.durationDays, 180);
 
-      expect(SubscriptionPlan.yearly.id, 'yearly');
+      expect(SubscriptionPlan.yearly.id, 'pro_yearly');
       expect(SubscriptionPlan.yearly.amount, 2499);
       expect(SubscriptionPlan.yearly.label, 'Yearly');
+      expect(SubscriptionPlan.yearly.durationDays, 365);
     });
 
-    test('PaymentValidationResult getters evaluate validity correctly', () {
-      const validResult = PaymentValidationResult(
-        status: 'VALIDATED',
-        transactionId: 'SB-MONT-1234',
-        amount: '299.00',
-        currency: 'BDT',
-      );
-      expect(validResult.isValid, isTrue);
-      expect(validResult.isCancelled, isFalse);
-      expect(validResult.isFailed, isFalse);
+    test('PremiumActivationResult.isPremium reflects server status', () {
+      final expiry = DateTime.now().add(const Duration(days: 30));
 
-      const cancelledResult = PaymentValidationResult(
-        status: 'CANCELLED',
-        transactionId: 'SB-MONT-1234',
+      final active = PremiumActivationResult(
+        status: 'PREMIUM',
+        transactionId: 'demo_42',
+        plan: 'pro_monthly',
+        expiry: expiry,
+        alreadyPremium: false,
       );
-      expect(cancelledResult.isValid, isFalse);
-      expect(cancelledResult.isCancelled, isTrue);
-      expect(cancelledResult.isFailed, isFalse);
+      expect(active.isPremium, isTrue);
 
-      const failedResult = PaymentValidationResult(
+      final inactive = PremiumActivationResult(
         status: 'FAILED',
-        transactionId: 'SB-MONT-1234',
+        transactionId: 'demo_42',
+        plan: 'pro_monthly',
+        expiry: expiry,
+        alreadyPremium: false,
       );
-      expect(failedResult.isValid, isFalse);
-      expect(failedResult.isFailed, isTrue);
+      expect(inactive.isPremium, isFalse);
     });
   });
 }

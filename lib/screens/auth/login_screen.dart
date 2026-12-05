@@ -22,20 +22,9 @@ enum _LoginRole {
   admin,
 }
 
-/// Maps this screen's private chooser enum onto the public
-/// `SignUpRole` enum exposed by `signup_screen.dart`. Admin is
-/// intentionally not a sign-up role, so it is silently promoted to
-/// `moderator` here — the navigation logic inside `signup_screen.dart`
-/// will hide the chooser for admin and refuse to write an admin role.
-SignUpRole _roleToSignUpRole(_LoginRole role) {
-  switch (role) {
-    case _LoginRole.student:
-      return SignUpRole.student;
-    case _LoginRole.moderator:
-    case _LoginRole.admin:
-      return SignUpRole.moderator;
-  }
-}
+/// Maps this screen's private chooser enum onto [SignUpRole.student].
+/// Moderator and Admin accounts cannot be created via public signup.
+SignUpRole _roleToSignUpRole(_LoginRole role) => SignUpRole.student;
 
 /// Entry screen that lets the user pick which role to sign in with and
 /// then completes email/password authentication. The chosen role is
@@ -393,9 +382,8 @@ class _RoleLoginFormState extends State<_RoleLoginForm> {
       case _LoginRole.student:
         return 'Create Student Account';
       case _LoginRole.moderator:
-        return 'Register as Moderator';
       case _LoginRole.admin:
-        // Admin accounts are not created via public signup.
+        // Moderator and Admin accounts are granted server-side, not via public signup.
         return '';
     }
   }

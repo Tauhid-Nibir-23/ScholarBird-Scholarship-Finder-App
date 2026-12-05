@@ -16,8 +16,10 @@ A modern Flutter application for discovering and applying to scholarships tailor
 
 ### Prerequisites
 
-- Flutter SDK (>=3.10.0)
-- Dart SDK (>=3.0.0)
+- Flutter SDK (`>=3.24.0`, verified on `3.44.2`)
+- Dart SDK (`^3.6.0`, verified on `3.12.2` with native Pub Workspaces)
+- Node.js 20+ (for `backend/firebase/functions`)
+- Python 3.12+ (for `backend/` scrapers)
 
 ### Installation
 
@@ -27,43 +29,54 @@ git clone https://github.com/Tauhid-Nibir-23/ScholarBird-Scholarship-Finder-App.
 cd ScholarBird
 ```
 
-2. Install dependencies
+2. Install workspace dependencies
 ```bash
 flutter pub get
 ```
 
-3. Run the app
+3. Run any of the three platform targets
 ```bash
-flutter run
+# Mobile (Android / iOS)
+cd apps/mobile && flutter run
+
+# Web (Chrome / Edge / Safari / Firefox)
+cd apps/web && flutter run -d chrome
+
+# Desktop (Windows / Linux / macOS)
+cd apps/desktop && flutter run -d windows
 ```
 
-4. (Optional) Run the test suite
+4. Run verification suites
 ```bash
+flutter analyze packages apps
 flutter test
+node --check backend/firebase/functions/index.js
+python -m pytest backend/tests -v
 ```
 
 ## Project Structure
 
-```
-lib/
-├── main.dart                       # App entry, Firebase init, role-routing
-├── firebase_options.dart           # Firebase platform configuration
-├── admin/                          # Admin console (promote / suspend moderators)
-├── moderator/                      # Moderator panel (see below)
-├── screens/                        # Student-facing screens
-│   ├── auth/                       # Splash, onboarding, login, signup
-│   ├── home/
-│   ├── applications/
-│   ├── scholarship/
-│   └── profile/
-├── services/                       # Cross-cutting services (auth, role, gate)
-├── widgets/                        # Shared UI primitives
-└── theme/                          # Colors, typography, theme data
+ScholarBird uses a native Dart **Pub Workspace** enforcing strict `Presentation -> Domain <- Data` layering across three platform applications:
 
-functions/                          # Firebase Cloud Functions (v2 onCall)
-backend/                            # Python orchestration layer (scrapers, scheduler)
-firestore.rules                     # Server-side security rules
-firestore.indexes.json              # Composite index declarations
+```
+apps/
+├── mobile/                         # Android & iOS target (bottom nav + drawer)
+├── web/                            # Web target (URL routing + Firebase Hosting)
+└── desktop/                        # Windows / Linux / macOS target (sidebar + shortcuts)
+
+packages/
+├── domain/                         # Pure Dart entities, repository contracts, use cases
+├── core/                           # Config, routes, errors, breakpoints, ScholarBirdAssets & Scope
+├── design_system/                  # Blue & White Material 3 theme tokens & adaptive shell
+├── data/                           # Firebase/Supabase/Cloud Function/Linux REST repositories
+└── presentation/                   # Shared feature UIs decoupled from backend SDKs
+
+backend/
+├── firebase/
+│   ├── firestore.rules             # Server-side security rules
+│   ├── firestore.indexes.json      # Composite indexes
+│   └── functions/                  # Firebase Cloud Functions (v2 onCall, incl. aiGenerate proxy)
+└── ...                             # Preserved DAAD/Chevening Python scrapers & pytest suite
 ```
 
 ## Moderator System
@@ -133,6 +146,8 @@ All functions live in `functions/index.js` and are exposed as v2 `onCall` HTTPS 
 | `reinstateUser`             | Lifts a suspension.                                                                                        |
 | `adminListApplications`     | Admin-only paginated listing of applications for the management console.                                   |
 | `moderatorApplyForApplicant`| Moderator-initiated application submitted on behalf of an applicant.                                       |
+| `grantPremiumDemo`          | Server-authoritative demo premium activation (`pro_monthly`, `pro_six_months`, `pro_yearly`, `pro_lifetime`). |
+| `aiGenerate`                | Server-side Gemini AI proxy using Firebase Secret `GEMINI_API_KEY` (zero client secret exposure). |
 
 ### Why route through Cloud Functions?
 
@@ -161,7 +176,8 @@ flutter test
 
 ## Security
 
-- **Firestore rules** (`firestore.rules`) — moderator-only collections are gated by `isModerator() == true`; admin-only collections additionally require `isAdmin() == true`.
+- **Firestore rules** (`backend/firebase/firestore.rules`) — moderator/admin privileges cannot be self-assigned at signup (`isSelfAssignableRole(role)` allows `'user'` only, with protected flags checked on `create`), and per-user AI Hub history (`users/{uid}/aiHub/{hubDoc}/items/{itemId}`) is explicitly authorized for owners and admins.
+- **Gemini AI Server Proxy** (`aiGenerate` in `backend/firebase/functions/index.js`) — client builds do not bundle `.env` or embed Gemini API keys; authenticated users invoke `aiGenerate` backed by Firebase Functions secrets.
 - **Cloud Functions** — every privileged function checks `request.auth.token.admin == true` (or `moderator == true` for `moderation*`) before writing.
 - **Client never bypasses** — even the offline fallback only writes to fields the user already has rule permission for.
 

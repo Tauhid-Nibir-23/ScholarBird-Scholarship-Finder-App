@@ -1,4 +1,6 @@
 /// Subscription state stored under the signed-in user's profile.
+library;
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 
 /// Represents the user's subscription tier and expiry information.
@@ -75,7 +77,7 @@ class SubscriptionModel {
       );
 
   /// Serialises this model to a plain map for SharedPreferences / offline
-  /// persistence. Inverse of [fromStoredMap].
+  /// persistence. Inverse of `fromStoredMap`.
   Map<String, dynamic> toMap() => {
         'subscriptionStatus': status,
         'subscriptionPlan': plan,
@@ -94,15 +96,19 @@ class SubscriptionModel {
 }
 
 /// Supported subscription durations offered by the upgrade flow.
+///
+/// Stable, server-side identifiers (`id`) match the `PREMIUM_PLANS` allowlist
+/// inside `functions/index.js` (`grantPremiumDemo`). Both client and server
+/// MUST agree on these strings -- the Cloud Function rejects unknown ids.
 enum SubscriptionPlan { monthly, sixMonths, yearly }
 
 /// Exposes stable identifiers and pricing metadata for each plan.
 extension SubscriptionPlanInfo on SubscriptionPlan {
   String get id => this == SubscriptionPlan.monthly
-      ? 'monthly'
+      ? 'pro_monthly'
       : this == SubscriptionPlan.sixMonths
-          ? '6months'
-          : 'yearly';
+          ? 'pro_six_months'
+          : 'pro_yearly';
 
   String get label => this == SubscriptionPlan.monthly
       ? 'Monthly'
@@ -116,11 +122,11 @@ extension SubscriptionPlanInfo on SubscriptionPlan {
           ? 1299
           : 2499;
 
-  /// Subscription duration in days, used for the local-only demo activation.
+  /// Subscription duration in days, used as the client-side fallback if the
+  /// Cloud Function response omits `expiry`. Server is authoritative.
   int get durationDays => this == SubscriptionPlan.monthly
       ? 30
       : this == SubscriptionPlan.sixMonths
           ? 180
           : 365;
 }
-

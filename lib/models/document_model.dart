@@ -23,12 +23,12 @@ enum DocumentType {
   cv('cv', 'CV / Resume', Icons.description_outlined),
   sop('sop', 'Statement of Purpose (SOP)', Icons.article_outlined),
   transcript('transcript', 'Academic Transcript', Icons.menu_book_outlined),
-  degreeCertificate(
-      'degreeCertificate', 'Degree Certificate', Icons.workspace_premium_outlined),
+  degreeCertificate('degreeCertificate', 'Degree Certificate',
+      Icons.workspace_premium_outlined),
   englishProficiency(
       'englishProficiency', 'IELTS / TOEFL', Icons.translate_outlined),
-  recommendationLetter(
-      'recommendationLetter', 'Recommendation Letter', Icons.mail_outline_rounded),
+  recommendationLetter('recommendationLetter', 'Recommendation Letter',
+      Icons.mail_outline_rounded),
   other('other', 'Other Documents', Icons.attach_file_rounded);
 
   const DocumentType(this.firestoreId, this.label, this.icon);
@@ -63,6 +63,10 @@ class DocumentModel {
     this.downloadUrl,
     this.uploadedAt,
     this.fileSize,
+    this.storagePath,
+    this.storageBucket,
+    this.contentType,
+    this.isPrivateStorage = true,
   });
 
   /// The slot this document occupies — also the Firestore subcollection id.
@@ -71,7 +75,7 @@ class DocumentModel {
   /// The original file name as uploaded by the user.
   final String? fileName;
 
-  /// Download URL pointing at the file in Firebase Storage.
+  /// Legacy download URL (kept strictly for backwards-compatibility reads).
   final String? downloadUrl;
 
   /// When the document was last uploaded (or replaced).
@@ -80,9 +84,22 @@ class DocumentModel {
   /// File size in bytes.
   final int? fileSize;
 
+  /// Canonical private object key `<uid>/<documentType>/<file>` inside `documents`.
+  final String? storagePath;
+
+  /// Private storage bucket id (defaults to `documents`).
+  final String? storageBucket;
+
+  /// Validated MIME type (`application/pdf`, `image/png`, `image/jpeg`).
+  final String? contentType;
+
+  /// Whether the file is stored in private authenticated storage.
+  final bool isPrivateStorage;
+
   /// True when at least the metadata required to render an "uploaded" card
-  /// is present. A document with a [downloadUrl] is considered uploaded.
+  /// is present.
   bool get isUploaded =>
+      (storagePath != null && storagePath!.trim().isNotEmpty) ||
       (downloadUrl != null && downloadUrl!.trim().isNotEmpty) ||
       (fileName != null && fileName!.trim().isNotEmpty);
 
@@ -123,6 +140,11 @@ class DocumentModel {
       downloadUrl: map['downloadUrl'] as String?,
       uploadedAt: _date(map['uploadedAt']),
       fileSize: _int(map['fileSize']),
+      storagePath: map['storagePath'] as String?,
+      storageBucket: map['storageBucket'] as String?,
+      contentType: map['contentType'] as String?,
+      isPrivateStorage: map['isPrivateStorage'] as bool? ??
+          ((map['storagePath'] as String?)?.isNotEmpty ?? false),
     );
   }
 
@@ -130,8 +152,13 @@ class DocumentModel {
   Map<String, dynamic> toMap() => <String, dynamic>{
         'documentType': type.firestoreId,
         'fileName': fileName,
-        'downloadUrl': downloadUrl,
-        'uploadedAt': uploadedAt == null ? null : Timestamp.fromDate(uploadedAt!),
+        if (downloadUrl != null) 'downloadUrl': downloadUrl,
+        if (storagePath != null) 'storagePath': storagePath,
+        if (storageBucket != null) 'storageBucket': storageBucket,
+        if (contentType != null) 'contentType': contentType,
+        'isPrivateStorage': isPrivateStorage,
+        'uploadedAt':
+            uploadedAt == null ? null : Timestamp.fromDate(uploadedAt!),
         'fileSize': fileSize,
       };
 
@@ -142,6 +169,10 @@ class DocumentModel {
     String? downloadUrl,
     DateTime? uploadedAt,
     int? fileSize,
+    String? storagePath,
+    String? storageBucket,
+    String? contentType,
+    bool? isPrivateStorage,
   }) =>
       DocumentModel(
         type: type ?? this.type,
@@ -149,6 +180,10 @@ class DocumentModel {
         downloadUrl: downloadUrl ?? this.downloadUrl,
         uploadedAt: uploadedAt ?? this.uploadedAt,
         fileSize: fileSize ?? this.fileSize,
+        storagePath: storagePath ?? this.storagePath,
+        storageBucket: storageBucket ?? this.storageBucket,
+        contentType: contentType ?? this.contentType,
+        isPrivateStorage: isPrivateStorage ?? this.isPrivateStorage,
       );
 
   static DateTime? _date(dynamic value) {

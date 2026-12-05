@@ -1,0 +1,134 @@
+name: ScholarBird Three-Platform CI
+
+on:
+  push:
+    branches: [main, feat/*]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  secret-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Scan tracked files & history metadata for secret exposure
+        run: python scripts/secret_scan.py --include-history --fail-on-worktree
+
+  flutter-quality:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.44.2'
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - name: Verify Dart formatting across sources & tests
+        run: dart format --output=none --set-exit-if-changed apps/mobile/lib apps/web/lib apps/desktop/lib packages test
+      - name: Run Flutter analyzer (0 errors, 0 warnings)
+        run: flutter analyze --no-fatal-infos packages apps
+      - name: Run full Flutter test suite
+        run: flutter test
+
+  firebase-functions:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Check Cloud Functions JavaScript syntax
+        run: node --check backend/firebase/functions/index.js
+      - name: Run Firebase Functions security & reliability tests
+        run: node --test backend/firebase/functions/security.test.js
+
+  python-scrapers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+      - run: pip install -r backend/requirements.txt pytest
+      - name: Run scraper unit & integration suite
+        run: python -m pytest backend/tests -v
+
+  build-web:
+    needs: [flutter-quality]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.44.2'
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - name: Build Flutter Web (testing environment verification)
+        run: cd apps/web && flutter build web --release --dart-define-from-file=../../config/env/testing.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-build-verification
+          path: apps/web/build/web
+          retention-days: 7
+
+  build-android:
+    needs: [flutter-quality]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.44.2'
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - name: Verify Google Services JSON placeholder present (if not committed, copy CI template or decode secret)
+        run: |
+          if [ ! -f apps/mobile/android/app/google-services.json ] && [ -n "${{ secrets.ANDROID_GOOGLE_SERVICES_JSON_B64 }}" ]; then
+            echo "${{ secrets.ANDROID_GOOGLE_SERVICES_JSON_B64 }}" | base64 -d > apps/mobile/android/app/google-services.json
+          fi
+      - name: Build Android verification APK & App Bundle (unsigned CI check)
+        run: |
+          cd apps/mobile
+          if [ -f android/app/google-services.json ]; then
+            flutter build apk --release --dart-define-from-file=../../config/env/testing.json
+            flutter build appbundle --release --dart-define-from-file=../../config/env/testing.json
+          else
+            echo "::notice::google-services.json not present in runner; skipping Gradle assembleRelease."
+          fi
+
+  build-windows:
+    needs: [flutter-quality]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.44.2'
+          channel: stable
+          cache: true
+      - run: flutter config --enable-windows-desktop
+      - run: flutter pub get
+      - name: Build Windows Desktop Release Binary
+        working-directory: apps/desktop
+        run: flutter build windows --release --dart-define-from-file=../../config/env/testing.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-desktop-release-verification
+          path: apps/desktop/build/windows/x64/runner/Release
+          retention-days: 7

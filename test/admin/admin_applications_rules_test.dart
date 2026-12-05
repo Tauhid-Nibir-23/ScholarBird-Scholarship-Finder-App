@@ -16,7 +16,14 @@ import 'package:flutter_test/flutter_test.dart';
 /// regresses the fix that resolved the "Could not load applications:
 /// [cloud_firestore/permission-denied]" error in the admin panel.
 void main() {
-  final rulesFile = File('firestore.rules');
+  final rulesFile = [
+    File('backend/firebase/firestore.rules'),
+    File('../../backend/firebase/firestore.rules'),
+    File('firestore.rules'),
+  ].firstWhere(
+    (f) => f.existsSync(),
+    orElse: () => File('backend/firebase/firestore.rules'),
+  );
   if (!rulesFile.existsSync()) {
     // Skip gracefully if running from a different working directory.
     return;
@@ -42,8 +49,7 @@ void main() {
         expect(
           topLevelReadRule.hasMatch(rules),
           isTrue,
-          reason:
-              'Expected a top-level rule granting read access on '
+          reason: 'Expected a top-level rule granting read access on '
               '/users/{userId}/applications/{applicationId} so that '
               'firestore.collectionGroup("applications") works for admins.',
         );
@@ -102,8 +108,7 @@ void main() {
         expect(
           userBlock.hasMatch(rules),
           isTrue,
-          reason:
-              'Admins must be allowed to read any user document so that '
+          reason: 'Admins must be allowed to read any user document so that '
               'isAdmin() can evaluate without a permission-denied error.',
         );
       },
@@ -119,11 +124,51 @@ void main() {
           r'match\s+/users/\{userId\}\s*\{[\s\S]*?match\s+/applications/\{applicationId\}[\s\S]*?allow\s+create[\s\S]*?allow\s+update[\s\S]*?allow\s+delete',
         );
         expect(nestedWrite.hasMatch(rules), isTrue,
-            reason:
-                'Nested /users/{userId}/applications rule must still grant '
+            reason: 'Nested /users/{userId}/applications rule must still grant '
                 'create/update/delete for the application owner.');
       },
     );
+  });
+
+  group('firestore.rules — security hardening & AI history', () {
+    test('isSelfAssignableRole restricts public signup to base user role only',
+        () {
+      final selfRoleRule = RegExp(
+        r'function\s+isSelfAssignableRole\(role\)\s*\{[^}]*\}',
+        multiLine: true,
+      );
+      final match = selfRoleRule.firstMatch(rules);
+      expect(match, isNotNull);
+      final body = match!.group(0)!;
+      expect(body, contains("role == 'user'"));
+      expect(body, isNot(contains("'moderator'")));
+      expect(body, isNot(contains("'admin'")));
+    });
+
+    test('users create rule prevents self-granting privilege or premium fields',
+        () {
+      expect(rules, contains("(!('isAdmin' in request.resource.data)"));
+      expect(rules, contains("(!('isModerator' in request.resource.data)"));
+      expect(rules, contains("(!('premium' in request.resource.data)"));
+      expect(
+        rules,
+        contains("(!('subscriptionStatus' in request.resource.data)"),
+      );
+    });
+
+    test('grants owner and admin access to users/{userId}/aiHub/{hubDoc}/items',
+        () {
+      final aiHubRule = RegExp(
+        r'match\s+/aiHub/\{hubDoc\}/items/\{itemId\}\s*\{[^}]*allow\s+read,\s*write:\s*if\s+ownsUser\(userId\)\s*\|\|\s*isAdmin\(\);',
+        multiLine: true,
+      );
+      expect(
+        aiHubRule.hasMatch(rules),
+        isTrue,
+        reason:
+            'AI Hub history uses users/{uid}/aiHub/{sop|profile|chat}/items/{itemId}.',
+      );
+    });
   });
 }
 

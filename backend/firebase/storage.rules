@@ -1,0 +1,14 @@
+rules_version = '2';
+
+// ScholarBird currently stores uploaded user documents and media in Supabase
+// Storage rather than Firebase Storage (`firebase.json` has no `storage`
+// target). This baseline policy denies all client reads and writes if Firebase
+// Storage is ever enabled on `scholarbird-6b7f3`, preventing an accidental
+// open/default bucket until explicit per-path rules are added and tested.
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

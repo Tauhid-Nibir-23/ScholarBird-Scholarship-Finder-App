@@ -3,7 +3,7 @@
 /// and call signatures so the moderator management surface and admin app
 /// don't each reinvent the same plumbing.
 ///
-/// All calls are `HttpsCallable` invocations through Firebase Auth â€” the
+/// All calls are `HttpsCallable` invocations through Firebase Auth — the
 /// Cloud Function side enforces the moderator / admin role gate via custom
 /// claims and `users/{uid}.role` fallback. Suspended moderators are denied
 /// automatically by the server.
@@ -83,10 +83,6 @@ class AdminCloudFunctions {
     return result['ok'] == true;
   }
 
-  // ---------------------------------------------------------------------------
-  // Document verification
-  // ---------------------------------------------------------------------------
-
   Future<bool> verifyDocument({
     required String userId,
     required String documentId,
@@ -101,10 +97,6 @@ class AdminCloudFunctions {
     });
     return result['ok'] == true;
   }
-
-  // ---------------------------------------------------------------------------
-  // Role / suspension administration
-  // ---------------------------------------------------------------------------
 
   Future<bool> setUserRole({
     required String userId,
@@ -135,6 +127,20 @@ class AdminCloudFunctions {
       'userId': userId,
     });
     return result['ok'] == true;
+  }
+
+  /// Mints a short-lived signed download URL for viewing an applicant's private
+  /// document in Supabase Storage.
+  Future<String?> getDocumentSignedDownloadUrl({
+    required String ownerUid,
+    required String documentType,
+  }) async {
+    final result = await call('getDocumentSignedDownloadUrl', parameters: {
+      'ownerUid': ownerUid,
+      'documentType': documentType,
+    });
+    final signed = result['signedUrl']?.toString().trim();
+    return (signed == null || signed.isEmpty) ? null : signed;
   }
 
   // ---------------------------------------------------------------------------

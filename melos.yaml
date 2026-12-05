@@ -1,0 +1,35 @@
+name: scholarbird_workspace
+
+packages:
+  - packages/*
+  - apps/*
+
+command:
+  bootstrap:
+    usePubspecOverrides: false
+
+scripts:
+  analyze:
+    run: flutter analyze
+    exec:
+      concurrency: 1
+    packageFilters:
+      dirExists:
+        - lib
+
+  test:
+    run: flutter test
+    exec:
+      concurrency: 1
+    packageFilters:
+      dirExists:
+        - test
+
+  build:web:
+    run: cd apps/web && flutter build web
+
+  build:mobile:android:
+    run: cd apps/mobile && flutter build apk --debug
+
+  build:desktop:windows:
+    run: cd apps/desktop && flutter build windows

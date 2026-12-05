@@ -8,6 +8,8 @@ import '../../models/scholarship_recommendation.dart';
 import '../../models/user_profile.dart';
 import '../../services/gemini_service.dart';
 import '../scholarship/scholarship_details.dart';
+import '../../widgets/premium_feature.dart';
+import '../../widgets/premium_guard.dart';
 import '../../widgets/saved_scholarship_controls.dart';
 
 /// Orchestrates profile loading, recommendation generation, and result display.
@@ -121,17 +123,35 @@ class _AIAdvisorScreenState extends State<AIAdvisorScreen> {
                 ElevatedButton.icon(
                   onPressed: _isLoading || !profile.hasEnoughInformation
                       ? null
-                      : () => _getRecommendations(profile),
+                      : () {
+                          final isPremium =
+                              SubscriptionProviderScope.of(context).isPremium;
+                          if (!isPremium) {
+                            PremiumGuard.promptUpgrade(
+                              context,
+                              feature: PremiumFeature.aiRecommendations,
+                            );
+                            return;
+                          }
+                          _getRecommendations(profile);
+                        },
                   icon: _isLoading
                       ? const SizedBox(
                           width: 18,
                           height: 18,
                           child: CircularProgressIndicator(
                               strokeWidth: 2, color: Colors.white))
-                      : const Icon(Icons.auto_awesome, color: Colors.white),
+                      : Icon(
+                          SubscriptionProviderScope.of(context).isPremium
+                              ? Icons.auto_awesome
+                              : Icons.lock_outline,
+                          color: Colors.white,
+                        ),
                   label: Text(_isLoading
                       ? 'Finding matches...'
-                      : 'Find my top matches'),
+                      : SubscriptionProviderScope.of(context).isPremium
+                          ? 'Find my top matches'
+                          : 'Unlock AI Top Matches (Pro)'),
                   style: ElevatedButton.styleFrom(
                       backgroundColor: const Color(0xFF5B7AE8),
                       foregroundColor: Colors.white,

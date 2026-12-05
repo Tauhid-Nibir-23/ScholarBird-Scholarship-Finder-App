@@ -45,14 +45,19 @@ class _DocumentsSectionState extends State<DocumentsSection> {
   }
 
   Future<void> _onView(DocumentModel document) async {
-    final url = document.downloadUrl?.trim() ?? '';
-    if (url.isEmpty) {
-      _toast('No download URL is available for this document yet.');
-      return;
-    }
-    final ok = await openDocumentDownloadUrl(url);
-    if (!ok && mounted) {
-      _toast('Unable to open the document link.');
+    setState(() => _busyId = document.type.firestoreId);
+    try {
+      final url = await _service.resolveViewUrl(document);
+      final ok = await openDocumentDownloadUrl(url);
+      if (!ok && mounted) {
+        _toast('Unable to open the temporary signed document link.');
+      }
+    } catch (e) {
+      if (mounted) {
+        _toast('Could not generate secure document access link: $e');
+      }
+    } finally {
+      if (mounted) setState(() => _busyId = null);
     }
   }
 
@@ -74,7 +79,8 @@ class _DocumentsSectionState extends State<DocumentsSection> {
     bool pickFile = false,
   }) async {
     // ignore: avoid_print
-    print('[DocUpload] _persist START type=${document.type.firestoreId} pickFile=$pickFile');
+    print(
+        '[DocUpload] _persist START type=${document.type.firestoreId} pickFile=$pickFile');
     setState(() => _busyId = document.type.firestoreId);
     try {
       await _service.saveDocument(document, pickFile: pickFile);
@@ -89,7 +95,8 @@ class _DocumentsSectionState extends State<DocumentsSection> {
       }
     } catch (e) {
       // ignore: avoid_print
-      print('[DocUpload] _persist FAILED type=${document.type.firestoreId} err=$e');
+      print(
+          '[DocUpload] _persist FAILED type=${document.type.firestoreId} err=$e');
       if (mounted) _toast('Failed to save document: $e');
     } finally {
       if (mounted) setState(() => _busyId = null);
@@ -248,4 +255,3 @@ class _DocumentsSectionState extends State<DocumentsSection> {
     );
   }
 }
-

@@ -1,0 +1,169 @@
+name: ScholarBird Controlled Production Release
+
+# Manual-only release pipeline. Never auto-deploys from development branches.
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_production:
+        description: 'Type DEPLOY_PRODUCTION to confirm production artifact build/deploy'
+        required: true
+        default: ''
+      target:
+        description: 'Release target'
+        required: true
+        type: choice
+        options:
+          - build-all-artifacts
+          - deploy-web-hosting
+          - build-android-signed
+          - build-windows-installer
+
+permissions:
+  contents: read
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    if: github.event.inputs.confirm_production == 'DEPLOY_PRODUCTION'
+    steps:
+      - name: Validate manual release confirmation
+        run: echo "Manual production confirmation accepted for target '${{ github.event.inputs.target }}'."
+
+  verify-before-release:
+    needs: guard
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.44.2'
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: dart format --output=none --set-exit-if-changed apps/mobile/lib apps/web/lib apps/desktop/lib packages test
+      - run: flutter analyze --no-fatal-infos packages apps
+      - run: flutter test
+      - run: node --check backend/firebase/functions/index.js
+      - run: node --test backend/firebase/functions/security.test.js
+
+  release-web:
+    needs: verify-before-release
+    if: github.event.inputs.target == 'build-all-artifacts' || github.event.inputs.target == 'deploy-web-hosting'
+    environment: production
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.44.2'
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - name: Build Production Web Bundle
+        working-directory: apps/web
+        run: |
+          flutter build web --release \
+            --dart-define-from-file=../../config/env/production.json \
+            --dart-define=SUPABASE_URL=${{ secrets.PROD_SUPABASE_URL }} \
+            --dart-define=SUPABASE_ANON_KEY=${{ secrets.PROD_SUPABASE_ANON_KEY }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-production-bundle
+          path: apps/web/build/web
+          retention-days: 30
+      - name: Deploy to Firebase Hosting (only when deploy-web-hosting selected)
+        if: github.event.inputs.target == 'deploy-web-hosting'
+        uses: FirebaseExtended/action-hosting-deploy@v0
+        with:
+          repoToken: ${{ secrets.GITHUB_TOKEN }}
+          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_SCHOLARBIRD }}
+          channelId: live
+          projectId: scholarbird-6b7f3
+
+  release-android:
+    needs: verify-before-release
+    if: github.event.inputs.target == 'build-all-artifacts' || github.event.inputs.target == 'build-android-signed'
+    environment: production
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.44.2'
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - name: Restore Google Services & Upload Keystore from Secrets
+        run: |
+          echo "${{ secrets.ANDROID_GOOGLE_SERVICES_JSON_B64 }}" | base64 -d > apps/mobile/android/app/google-services.json
+          echo "${{ secrets.ANDROID_KEYSTORE_B64 }}" | base64 -d > apps/mobile/android/upload-keystore.jks
+      - name: Build Signed Production AAB & Split APKs
+        working-directory: apps/mobile
+        env:
+          SCHOLARBIRD_KEYSTORE_PATH: upload-keystore.jks
+          SCHOLARBIRD_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          SCHOLARBIRD_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          SCHOLARBIRD_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          flutter build appbundle --release \
+            --android-project-arg requireReleaseSigning=true \
+            --dart-define-from-file=../../config/env/production.json
+          flutter build apk --release --split-per-abi \
+            --android-project-arg requireReleaseSigning=true \
+            --dart-define-from-file=../../config/env/production.json
+      - name: Clean sensitive keystore material after build
+        if: always()
+        run: rm -f apps/mobile/android/upload-keystore.jks apps/mobile/android/app/google-services.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-production-bundles
+          path: |
+            apps/mobile/build/app/outputs/bundle/release/*.aab
+            apps/mobile/build/app/outputs/flutter-apk/*.apk
+          retention-days: 30
+
+  release-windows:
+    needs: verify-before-release
+    if: github.event.inputs.target == 'build-all-artifacts' || github.event.inputs.target == 'build-windows-installer'
+    environment: production
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.44.2'
+          channel: stable
+          cache: true
+      - run: flutter config --enable-windows-desktop
+      - run: flutter pub get
+      - name: Build Production Windows Desktop Executable
+        working-directory: apps/desktop
+        run: |
+          flutter build windows --release `
+            --dart-define-from-file=../../config/env/production.json
+      - name: Package Inno Setup Installer if ISCC available
+        shell: powershell
+        run: |
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue
+          if (-not $iscc -and (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          if ($iscc) {
+            & $iscc apps/desktop/windows/installer/scholarbird_setup.iss
+          } else {
+            Write-Host "Inno Setup compiler not preinstalled; uploading raw Release folder."
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-production-release
+          path: |
+            apps/desktop/build/windows/x64/runner/Release
+            apps/desktop/windows/installer/Output/*.exe
+          retention-days: 30

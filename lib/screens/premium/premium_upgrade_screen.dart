@@ -1,10 +1,9 @@
 /// Subscription upgrade flow with one-tap local activation.
 ///
-/// This screen intentionally does **not** contact any backend or payment
-/// gateway (SSLCommerz, mock checkout, in-process direct-activate, etc.).
-/// Tapping the "Upgrade to PRO" button flips the user to premium in
-/// [SubscriptionProvider] for the selected plan's full duration, and the
-/// state is mirrored to SharedPreferences so a reload keeps them premium.
+/// Tapping the "Upgrade to PRO" button routes through the
+/// `grantPremiumDemo` Cloud Function via [SubscriptionProvider]; the
+/// authoritative state is mirrored to SharedPreferences so a reload
+/// keeps the user premium until the Cloud Function's `expiry`.
 import 'package:flutter/material.dart';
 import '../../models/subscription_model.dart';
 import '../../services/subscription_provider.dart';
