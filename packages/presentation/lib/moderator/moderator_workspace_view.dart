@@ -1,7 +1,10 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:scholarbird_core/scholarbird_core.dart';
 import 'package:scholarbird_design_system/scholarbird_design_system.dart';
 import 'package:scholarbird_domain/scholarbird_domain.dart';
+
+import '../admin/web_scholarship_manager.dart';
 
 class ModeratorWorkspaceView extends StatefulWidget {
   const ModeratorWorkspaceView({
@@ -20,26 +23,42 @@ class _ModeratorWorkspaceViewState extends State<ModeratorWorkspaceView> {
 
   @override
   Widget build(BuildContext context) {
-    const destinations = [
-      ScholarBirdNavDestination(
+    final isWeb = kIsWeb ||
+        ScholarBirdScope.of(context).config.target == AppPlatformTarget.web;
+    final destinations = <ScholarBirdNavDestination>[
+      const ScholarBirdNavDestination(
         id: 'community',
         label: 'Community Queue',
         icon: Icons.forum_outlined,
         selectedIcon: Icons.forum_rounded,
       ),
-      ScholarBirdNavDestination(
+      const ScholarBirdNavDestination(
         id: 'reports',
         label: 'Content Reports',
         icon: Icons.flag_outlined,
         selectedIcon: Icons.flag_rounded,
       ),
+      if (isWeb)
+        const ScholarBirdNavDestination(
+          id: 'scholarships',
+          label: 'Scholarships',
+          icon: Icons.school_outlined,
+          selectedIcon: Icons.school_rounded,
+        ),
     ];
+
+    final pages = <Widget>[
+      const _CommunityQueueTab(),
+      const _ReportsQueueTab(),
+      if (isWeb) const WebScholarshipsManagementTab(isModeratorMode: true),
+    ];
+    final safeTab = _tab.clamp(0, pages.length - 1);
 
     return ScholarBirdAdaptiveShell(
       title: 'ScholarBird',
       subtitle: 'Moderator Workspace',
       destinations: destinations,
-      selectedIndex: _tab,
+      selectedIndex: safeTab,
       onSelect: (idx) => setState(() => _tab = idx),
       trailingActions: [
         IconButton(
@@ -51,7 +70,7 @@ class _ModeratorWorkspaceViewState extends State<ModeratorWorkspaceView> {
           },
         ),
       ],
-      body: _tab == 0 ? const _CommunityQueueTab() : const _ReportsQueueTab(),
+      body: pages[safeTab],
     );
   }
 }

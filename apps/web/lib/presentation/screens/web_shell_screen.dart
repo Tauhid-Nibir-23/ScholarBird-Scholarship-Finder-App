@@ -1,8 +1,13 @@
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:scholarbird_core/scholarbird_core.dart';
 import 'package:scholarbird_design_system/scholarbird_design_system.dart';
 import 'package:scholarbird_domain/scholarbird_domain.dart';
 import 'package:scholarbird_presentation/scholarbird_presentation.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'web_documents_view.dart';
 import 'web_edit_profile_view.dart';
@@ -14,6 +19,9 @@ class WebShellScreen extends StatefulWidget {
     super.key,
     this.initialTab = 0,
   });
+
+  @visibleForTesting
+  static bool? debugForceBirdPatrol;
 
   final int initialTab;
 
@@ -344,41 +352,9 @@ class _WebShellScreenState extends State<WebShellScreen> {
           ScholarBirdLazyIndexedStack(index: _index, builders: builders),
           compact: true,
         ),
-        bottomNavigationBar: Container(
-          decoration: const BoxDecoration(
-            border: Border(top: BorderSide(color: ScholarBirdColors.border)),
-          ),
-          child: NavigationBar(
-            selectedIndex: _index < 5 ? _index : 0,
-            onDestinationSelected: _selectIndex,
-            destinations: const [
-              NavigationDestination(
-                icon: Icon(Icons.home_outlined),
-                selectedIcon: Icon(Icons.home_rounded),
-                label: 'Home',
-              ),
-              NavigationDestination(
-                icon: Icon(Icons.school_outlined),
-                selectedIcon: Icon(Icons.school_rounded),
-                label: 'Discover',
-              ),
-              NavigationDestination(
-                icon: Icon(Icons.assignment_outlined),
-                selectedIcon: Icon(Icons.assignment_rounded),
-                label: 'Applied',
-              ),
-              NavigationDestination(
-                icon: Icon(Icons.forum_outlined),
-                selectedIcon: Icon(Icons.forum_rounded),
-                label: 'Community',
-              ),
-              NavigationDestination(
-                icon: Icon(Icons.auto_awesome_outlined),
-                selectedIcon: Icon(Icons.auto_awesome_rounded),
-                label: 'AI',
-              ),
-            ],
-          ),
+        bottomNavigationBar: ScholarBirdStudentBottomNavBar(
+          currentSectionIndex: _index,
+          onSelectSection: _selectIndex,
         ),
       );
 
@@ -607,6 +583,12 @@ class _WebShellScreenState extends State<WebShellScreen> {
       return _buildMediumScaffold(isPremium, destinations, builders);
     }
 
+    final showSponsorRail = width >= 1120;
+    final bodyContent = ScholarBirdLazyIndexedStack(
+      index: _index,
+      builders: builders,
+    );
+
     return ScholarBirdAdaptiveShell(
       title: 'ScholarBird',
       subtitle: 'Fly Towards Your Future',
@@ -617,14 +599,36 @@ class _WebShellScreenState extends State<WebShellScreen> {
       onLogoTap: _goHome,
       trailingActions:
           _quickActions(isPremium: isPremium, includePlanBadge: true),
-      body: _withFloatingBirdAssistant(
-        ScholarBirdLazyIndexedStack(
-          index: _index,
-          builders: builders,
-        ),
-        compact: false,
-      ),
+      body: showSponsorRail
+          ? Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(child: bodyContent),
+                _WebSponsorAndBirdRail(
+                  railWidth: _sponsorRailWidth(width),
+                  showBird: _index != 4,
+                  onBirdTap: () => _openAiChatPopup(compact: false),
+                ),
+              ],
+            )
+          : _withFloatingBirdAssistant(
+              bodyContent,
+              compact: false,
+            ),
     );
+  }
+
+  static double _sponsorRailWidth(double width) {
+    if (width >= 1680) {
+      return 380;
+    }
+    if (width >= 1440) {
+      return 344;
+    }
+    if (width >= 1320) {
+      return 308;
+    }
+    return 272;
   }
 }
 
@@ -680,10 +684,12 @@ class _FloatingBirdAssistant extends StatefulWidget {
   const _FloatingBirdAssistant({
     required this.onTap,
     this.compact = false,
+    this.birdSize,
   });
 
   final VoidCallback onTap;
   final bool compact;
+  final double? birdSize;
 
   @override
   State<_FloatingBirdAssistant> createState() => _FloatingBirdAssistantState();
@@ -695,7 +701,7 @@ class _FloatingBirdAssistantState extends State<_FloatingBirdAssistant> {
   @override
   Widget build(BuildContext context) {
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
-    final birdSize = widget.compact ? 64.0 : 76.0;
+    final birdSize = widget.birdSize ?? (widget.compact ? 64.0 : 76.0);
     final mascotAsset = reduceMotion
         ? 'assets/images/bird_ai.png'
         : 'assets/images/bird_ai.webp';
@@ -777,4 +783,431 @@ class _AskAiPillButton extends StatelessWidget {
           ),
         ),
       );
+}
+
+class _WebSponsorAndBirdRail extends StatelessWidget {
+  const _WebSponsorAndBirdRail({
+    required this.railWidth,
+    required this.showBird,
+    required this.onBirdTap,
+  });
+
+  final double railWidth;
+  final bool showBird;
+  final VoidCallback onBirdTap;
+
+  @override
+  Widget build(BuildContext context) => Container(
+        width: railWidth,
+        color: WebAppVisuals.background,
+        padding: const EdgeInsets.fromLTRB(4, 18, 20, 16),
+        child: LayoutBuilder(
+          builder: (_, constraints) {
+            final maxH = constraints.maxHeight;
+            final maxSponsorHeight =
+                (maxH * 0.76).clamp(240.0, 680.0).toDouble();
+            if (maxH < 390) {
+              return SingleChildScrollView(
+                child: Column(
+                  children: [
+                    _GoFlySponsorCard(maxCardHeight: maxSponsorHeight),
+                    if (showBird) ...[
+                      const SizedBox(height: 18),
+                      _PatrollingBirdAssistant(
+                        birdSize: 80,
+                        onTap: onBirdTap,
+                      ),
+                    ],
+                  ],
+                ),
+              );
+            }
+
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _GoFlySponsorCard(maxCardHeight: maxSponsorHeight),
+                Expanded(
+                  child: showBird
+                      ? _PatrollingBirdAssistant(
+                          birdSize: 84,
+                          onTap: onBirdTap,
+                        )
+                      : const SizedBox.shrink(),
+                ),
+              ],
+            );
+          },
+        ),
+      );
+}
+
+class _PatrollingBirdAssistant extends StatefulWidget {
+  const _PatrollingBirdAssistant({
+    required this.onTap,
+    this.birdSize = 84,
+  });
+
+  final VoidCallback onTap;
+  final double birdSize;
+
+  @override
+  State<_PatrollingBirdAssistant> createState() =>
+      _PatrollingBirdAssistantState();
+}
+
+class _PatrollingBirdAssistantState extends State<_PatrollingBirdAssistant>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+  bool _hovered = false;
+  bool _movingRight = true;
+
+  bool get _shouldPatrol {
+    if (MediaQuery.disableAnimationsOf(context)) {
+      return false;
+    }
+    final forced = WebShellScreen.debugForceBirdPatrol;
+    if (forced != null) {
+      return forced;
+    }
+    final bindingName = WidgetsBinding.instance.runtimeType.toString();
+    return kIsWeb && !bindingName.contains('Test');
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 3400),
+      value: 0.5,
+    )..addStatusListener(_handleStatus);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_shouldPatrol) {
+      if (!_controller.isAnimating && !_hovered) {
+        if (_movingRight) {
+          unawaited(_controller.forward());
+        } else {
+          unawaited(_controller.reverse());
+        }
+      }
+    } else if (_controller.isAnimating) {
+      _controller.stop();
+    }
+  }
+
+  void _handleStatus(AnimationStatus status) {
+    if (!mounted || _hovered || !_shouldPatrol) {
+      return;
+    }
+    if (status == AnimationStatus.completed) {
+      _movingRight = false;
+      unawaited(_controller.reverse());
+    } else if (status == AnimationStatus.dismissed) {
+      _movingRight = true;
+      unawaited(_controller.forward());
+    }
+  }
+
+  void _onHoverEnter() {
+    _hovered = true;
+    if (_controller.isAnimating) {
+      _movingRight = _controller.status == AnimationStatus.forward;
+      _controller.stop();
+    }
+  }
+
+  void _onHoverExit() {
+    _hovered = false;
+    if (!mounted || !_shouldPatrol) {
+      return;
+    }
+    if (_movingRight) {
+      unawaited(_controller.forward());
+    } else {
+      unawaited(_controller.reverse());
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.removeStatusListener(_handleStatus);
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final patrol = _shouldPatrol;
+    return AnimatedBuilder(
+      animation: _controller,
+      builder: (_, child) {
+        final eased = Curves.easeInOutSine.transform(_controller.value);
+        final alignX = patrol ? -0.82 + (1.64 * eased) : 0.0;
+        final bobY = patrol ? math.sin(_controller.value * math.pi * 4) * 0.05 : 0.0;
+        // The mascot artwork faces right natively, so mirror only when flying left.
+        final movingLeft = _controller.status == AnimationStatus.reverse ||
+            (!_controller.isAnimating && !_movingRight);
+        final flipToFaceLeft = patrol && movingLeft;
+        return Align(
+          alignment: Alignment(alignX, 0.78 + bobY),
+          child: Transform.flip(
+            flipX: flipToFaceLeft,
+            child: child,
+          ),
+        );
+      },
+      child: MouseRegion(
+        onEnter: (_) => _onHoverEnter(),
+        onExit: (_) => _onHoverExit(),
+        child: _FloatingBirdAssistant(
+          birdSize: widget.birdSize,
+          onTap: widget.onTap,
+        ),
+      ),
+    );
+  }
+}
+
+class _GoFlySponsorCard extends StatefulWidget {
+  const _GoFlySponsorCard({required this.maxCardHeight});
+
+  final double maxCardHeight;
+
+  @override
+  State<_GoFlySponsorCard> createState() => _GoFlySponsorCardState();
+}
+
+class _GoFlySponsorCardState extends State<_GoFlySponsorCard> {
+  static const String _sponsorUrl = 'https://goflybd.com/';
+  bool _hovered = false;
+
+  Future<void> _openSponsorLink() async {
+    final uri = Uri.parse(_sponsorUrl);
+    await launchUrl(
+      uri,
+      mode: LaunchMode.externalApplication,
+      webOnlyWindowName: '_blank',
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final showPartnerDetails = widget.maxCardHeight >= 400;
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: widget.maxCardHeight),
+      child: Semantics(
+        button: true,
+        link: true,
+        label: 'Sponsored by goFLY. Visit goflybd.com',
+        child: Tooltip(
+          message: 'Visit goflybd.com',
+          child: MouseRegion(
+            cursor: SystemMouseCursors.click,
+            onEnter: (_) => setState(() => _hovered = true),
+            onExit: (_) => setState(() => _hovered = false),
+            child: Material(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(20),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(20),
+                onTap: _openSponsorLink,
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 180),
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(
+                      color: _hovered
+                          ? WebAppVisuals.primary.withValues(alpha: 0.45)
+                          : WebAppVisuals.cardBorder,
+                    ),
+                    boxShadow: _hovered
+                        ? WebAppVisuals.primaryGlow
+                        : WebAppVisuals.softShadow,
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 3,
+                            ),
+                            decoration: BoxDecoration(
+                              color: WebAppVisuals.primarySoft,
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: const Text(
+                              'SPONSORED',
+                              style: TextStyle(
+                                fontSize: 9.5,
+                                fontWeight: FontWeight.w800,
+                                color: WebAppVisuals.primaryDark,
+                                letterSpacing: 0.6,
+                              ),
+                            ),
+                          ),
+                          const Spacer(),
+                          const Text(
+                            'goFLY',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: WebAppVisuals.textSecondary,
+                            ),
+                          ),
+                          const SizedBox(width: 3),
+                          const Icon(
+                            Icons.open_in_new_rounded,
+                            size: 13,
+                            color: WebAppVisuals.textMuted,
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Flexible(
+                        child: Center(
+                          heightFactor: 1,
+                          child: AspectRatio(
+                            aspectRatio: 399 / 501,
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(14),
+                              child: Image.asset(
+                                ScholarBirdAssets.path(
+                                  'assets/images/gofly_sponsor.jpg',
+                                ),
+                                fit: BoxFit.cover,
+                                filterQuality: FilterQuality.medium,
+                                errorBuilder: (_, __, ___) => const ColoredBox(
+                                  color: Color(0xFF0A1628),
+                                  child: Center(
+                                    child: Padding(
+                                      padding: EdgeInsets.all(16),
+                                      child: Text(
+                                        'goFLY — goflybd.com',
+                                        textAlign: TextAlign.center,
+                                        style: TextStyle(
+                                          color: Colors.white,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      if (showPartnerDetails) ...[
+                        const SizedBox(height: 10),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 8,
+                          ),
+                          decoration: BoxDecoration(
+                            color: WebAppVisuals.background,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: WebAppVisuals.divider),
+                          ),
+                          child: const Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Icon(
+                                    Icons.flight_takeoff_rounded,
+                                    size: 15,
+                                    color: WebAppVisuals.primary,
+                                  ),
+                                  SizedBox(width: 6),
+                                  Expanded(
+                                    child: Text(
+                                      'goFLY Limited · Travel Partner',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w700,
+                                        color: WebAppVisuals.textPrimary,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              SizedBox(height: 3),
+                              Text(
+                                'Air Ticket · Visa · Hotel · Transfer',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w500,
+                                  color: WebAppVisuals.textSecondary,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 9,
+                        ),
+                        decoration: BoxDecoration(
+                          gradient: WebAppVisuals.deepNightGradient,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: const Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(
+                              Icons.public_rounded,
+                              size: 14,
+                              color: Colors.white,
+                            ),
+                            SizedBox(width: 6),
+                            Flexible(
+                              child: Text(
+                                'Visit goflybd.com',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: 0.2,
+                                ),
+                              ),
+                            ),
+                            SizedBox(width: 4),
+                            Icon(
+                              Icons.arrow_outward_rounded,
+                              size: 14,
+                              color: Colors.white,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }

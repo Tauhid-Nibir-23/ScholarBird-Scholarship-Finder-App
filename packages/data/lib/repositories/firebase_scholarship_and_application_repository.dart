@@ -4,31 +4,40 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 import 'package:scholarbird_core/scholarbird_core.dart';
 import 'package:scholarbird_domain/scholarbird_domain.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../cache/scholarship_local_cache.dart';
 import '../datasources/linux_rest_backend.dart';
 import '../mappers/firestore_mappers.dart';
 
 class FirebaseScholarshipRepository
-    implements ScholarshipRepository, PaginatedScholarshipRepository {
+    implements
+        ScholarshipRepository,
+        PaginatedScholarshipRepository,
+        ScholarshipBannerRepository {
   FirebaseScholarshipRepository({
     FirebaseFirestore? firestore,
     LinuxFirebaseRestAdapter? linuxAdapter,
     ScholarshipLocalCache? localCache,
     NetworkStatusMonitor? networkMonitor,
+    SupabaseClient? supabase,
     this.liveQueryLimit = 200,
     this.cacheTtl = const Duration(minutes: 5),
   })  : _firestore = firestore,
         _linuxAdapter = linuxAdapter,
         _localCache = localCache ?? ScholarshipLocalCache(ttl: cacheTtl),
-        _networkMonitor = networkMonitor ?? NetworkStatusMonitor.shared;
+        _networkMonitor = networkMonitor ?? NetworkStatusMonitor.shared,
+        _supabase = supabase;
 
   final FirebaseFirestore? _firestore;
   final LinuxFirebaseRestAdapter? _linuxAdapter;
   final ScholarshipLocalCache _localCache;
   final NetworkStatusMonitor _networkMonitor;
+  final SupabaseClient? _supabase;
   final int liveQueryLimit;
   final Duration cacheTtl;
+
+  SupabaseClient get _storage => _supabase ?? Supabase.instance.client;
 
   // Shared replaying streams avoid duplicate Firestore listeners when multiple
   // screens (Home, Discover, AI Advisor) subscribe to scholarships concurrently.
@@ -308,6 +317,40 @@ class FirebaseScholarshipRepository
   @override
   Future<void> deleteScholarship(String scholarshipId) async {
     await _db.collection(kCollectionScholarships).doc(scholarshipId).delete();
+  }
+
+  @override
+  Future<String> uploadScholarshipBanner({
+    required String fileName,
+    required List<int> bytes,
+    String contentType = 'image/jpeg',
+  }) async {
+    const maxBytes = 5 * 1024 * 1024;
+    if (bytes.isEmpty || bytes.length > maxBytes) {
+      throw const ValidationFailure('Scholarship image must be under 5 MB.');
+    }
+    final sanitized = fileName
+        .trim()
+        .replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_')
+        .replaceAll(RegExp(r'_+'), '_');
+    final safeName = sanitized.isEmpty ? 'banner.jpg' : sanitized;
+    final path = 'notices/${DateTime.now().millisecondsSinceEpoch}_$safeName';
+    try {
+      await _storage.storage
+          .from(SupabaseConfig.scholarshipBannersBucket)
+          .uploadBinary(
+            path,
+            Uint8List.fromList(bytes),
+            fileOptions: FileOptions(contentType: contentType, upsert: true),
+          );
+      return _storage.storage
+          .from(SupabaseConfig.scholarshipBannersBucket)
+          .getPublicUrl(path);
+    } catch (err) {
+      throw AppException(
+        'Could not upload image to scholarship-banners storage: $err',
+      );
+    }
   }
 }
 

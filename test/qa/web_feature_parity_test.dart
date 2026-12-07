@@ -14,7 +14,9 @@ import '../../apps/web/lib/app/web_app.dart';
 import '../../apps/web/lib/presentation/screens/web_documents_view.dart';
 import '../../apps/web/lib/presentation/screens/web_edit_profile_view.dart';
 import '../../apps/web/lib/presentation/screens/web_file_picker.dart';
+import '../../apps/web/lib/presentation/screens/web_home_view.dart';
 import '../../apps/web/lib/presentation/screens/web_notifications_view.dart';
+import '../../apps/web/lib/presentation/screens/web_shell_screen.dart';
 
 class _StatefulAuth implements AuthRepository {
   _StatefulAuth({AuthSessionUser? initialUser, this.throwResetError = false})
@@ -353,6 +355,9 @@ class _FakeDocuments implements UserDocumentRepository {
 }
 
 class _NoopApps implements ApplicationRepository {
+  _NoopApps({this.items = const []});
+  final List<ScholarshipApplication> items;
+
   @override
   Future<Map<String, dynamic>> startTracking(String scholarshipId) async =>
       {'ok': true};
@@ -371,10 +376,10 @@ class _NoopApps implements ApplicationRepository {
       true;
   @override
   Stream<List<ScholarshipApplication>> watchAllApplications() =>
-      Stream.value(const []);
+      Stream.value(items);
   @override
   Stream<List<ScholarshipApplication>> watchUserApplications(String uid) =>
-      Stream.value(const []);
+      Stream.value(items);
 }
 
 class _ConfigurableSub implements SubscriptionRepository {
@@ -437,13 +442,22 @@ class _NoopCommunity implements CommunityRepository {
 }
 
 class _NoopMentors implements MentorRepository, AdminMentorCrudRepository {
+  _NoopMentors({
+    List<MentorProfile> initialMentors = const [],
+    List<Mentor> facultyReferences = const [],
+  }) {
+    _mentors.addAll(initialMentors);
+    _faculty.addAll(facultyReferences);
+  }
+
   final List<MentorProfile> _mentors = [];
+  final List<Mentor> _faculty = [];
   final _ctrl = StreamController<List<MentorProfile>>.broadcast();
 
   @override
   Future<String> createBooking(MentorBooking booking) async => 'b1';
   @override
-  Future<List<Mentor>> fetchFacultyReferences() async => const [];
+  Future<List<Mentor>> fetchFacultyReferences() async => _faculty;
   @override
   Future<List<MentorPackage>> fetchPackages(String mentorId) async => const [];
   @override
@@ -490,6 +504,113 @@ class _NoopMentors implements MentorRepository, AdminMentorCrudRepository {
     _mentors.removeWhere((m) => m.id == mentorId);
     _ctrl.add(List<MentorProfile>.from(_mentors));
   }
+}
+
+class _FakeMultimodalAi
+    implements AiRepository, MultimodalAiRepository {
+  _FakeMultimodalAi(this.visionResponse);
+
+  final String visionResponse;
+  int imageCallCount = 0;
+
+  @override
+  Future<String> generateRaw(String prompt) async => visionResponse;
+  @override
+  Stream<String> generateRawStream(String prompt) =>
+      Stream.value(visionResponse);
+  @override
+  Future<bool> isConfigured() async => true;
+  @override
+  Future<List<ScholarshipRecommendation>> recommendScholarships(
+          UserProfile profile, List<Scholarship> scholarships) async =>
+      const [];
+
+  @override
+  Future<String> generateFromImage({
+    required String prompt,
+    required List<int> imageBytes,
+    String mimeType = 'image/jpeg',
+    String? responseMimeType,
+  }) async {
+    imageCallCount++;
+    return visionResponse;
+  }
+}
+
+class _MutableAdminScholarships
+    implements ScholarshipRepository, ScholarshipBannerRepository {
+  _MutableAdminScholarships(List<Scholarship> initial)
+      : _items = List<Scholarship>.from(initial);
+
+  final List<Scholarship> _items;
+  final _ctrl = StreamController<List<Scholarship>>.broadcast();
+  final List<Map<String, dynamic>> createdPayloads = [];
+  final List<Map<String, dynamic>> updatedPayloads = [];
+  final List<String> deletedIds = [];
+
+  @override
+  Stream<List<Scholarship>> watchScholarships({bool includeHidden = false}) async* {
+    yield _items.where((s) => includeHidden || !s.isHidden).toList();
+    yield* _ctrl.stream
+        .map((l) => l.where((s) => includeHidden || !s.isHidden).toList());
+  }
+
+  @override
+  Stream<Set<String>> watchSavedIds(String uid) => Stream.value(const {});
+  @override
+  Future<void> toggleSaved(String uid, String scholarshipId) async {}
+  @override
+  Future<Scholarship?> getById(String scholarshipId) async =>
+      _items.where((s) => s.id == scholarshipId).firstOrNull;
+
+  @override
+  Future<String> createScholarship(Map<String, dynamic> data) async {
+    createdPayloads.add(data);
+    final id = 'sch_${_items.length + 1}';
+    _items.add(FirestoreMappers.scholarshipFromMap(id, data));
+    _ctrl.add(List<Scholarship>.from(_items));
+    return id;
+  }
+
+  @override
+  Future<void> updateScholarship(
+      String scholarshipId, Map<String, dynamic> data) async {
+    updatedPayloads.add(data);
+    final idx = _items.indexWhere((s) => s.id == scholarshipId);
+    if (idx != -1) {
+      final cur = _items[idx];
+      _items[idx] = FirestoreMappers.scholarshipFromMap(scholarshipId, {
+        'title': data['title'] ?? cur.title,
+        'university': data['university'] ?? cur.university,
+        'country': data['country'] ?? cur.country,
+        'degree': data['degree'] ?? cur.degree,
+        'funding': data['funding'] ?? cur.funding,
+        'deadline': data['deadline'] ?? cur.deadline,
+        'description': data['description'] ?? cur.description,
+        'field': data['field'] ?? cur.field,
+        'amount': data['amount'] ?? cur.amount,
+        'image': data['image'] ?? cur.imageUrl,
+        'link': data['link'] ?? cur.officialUrl,
+        'isHidden': data['isHidden'] ?? cur.isHidden,
+      });
+      _ctrl.add(List<Scholarship>.from(_items));
+    }
+  }
+
+  @override
+  Future<void> deleteScholarship(String scholarshipId) async {
+    deletedIds.add(scholarshipId);
+    _items.removeWhere((s) => s.id == scholarshipId);
+    _ctrl.add(List<Scholarship>.from(_items));
+  }
+
+  @override
+  Future<String> uploadScholarshipBanner({
+    required String fileName,
+    required List<int> bytes,
+    String contentType = 'image/jpeg',
+  }) async =>
+      'https://cdn.scholarbird.test/scholarship-banners/$fileName';
 }
 
 class _NoopAi implements AiRepository {
@@ -625,6 +746,8 @@ ScholarBirdDependencies _buildDeps({
   AuthRepository? auth,
   UserRepository? users,
   ScholarshipRepository? scholarships,
+  ApplicationRepository? applications,
+  MentorRepository? mentors,
   NotificationRepository? notifications,
   UserDocumentRepository? documents,
   SubscriptionRepository? subscription,
@@ -652,10 +775,10 @@ ScholarBirdDependencies _buildDeps({
           ),
         ),
     scholarshipRepository: scholarships ?? _RichScholarships(),
-    applicationRepository: _NoopApps(),
+    applicationRepository: applications ?? _NoopApps(),
     subscriptionRepository: subscription ?? _NoopSub(),
     communityRepository: _NoopCommunity(),
-    mentorRepository: _NoopMentors(),
+    mentorRepository: mentors ?? _NoopMentors(),
     aiRepository: ai ?? _NoopAi(),
     moderationRepository: _NoopMod(),
     knowledgeRepository: _NoopKnowledge(),
@@ -1371,6 +1494,474 @@ void main() {
     expect(find.text('ScholarBird AI Chat'), findsOneWidget);
   });
 
+  testWidgets(
+      'Wide Web renders left-aligned content, taller goFLY sponsor card, and lower patrolling bird',
+      (tester) async {
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    expect(File('apps/web/assets/images/gofly_sponsor.jpg').existsSync(), isTrue);
+    expect(File('assets/images/gofly_sponsor.jpg').existsSync(), isFalse);
+
+    tester.view.physicalSize = const Size(1920, 1080);
+    await tester.pumpWidget(
+      KeyedSubtree(
+        key: const ValueKey<String>('sponsor-rail-1920'),
+        child: ScholarBirdWebApp(dependencies: _buildDeps()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('SPONSORED'), findsOneWidget);
+    expect(find.text('goFLY'), findsOneWidget);
+    expect(find.text('goFLY Limited · Travel Partner'), findsOneWidget);
+    expect(find.text('Visit goflybd.com'), findsOneWidget);
+    expect(find.byTooltip('Visit goflybd.com'), findsOneWidget);
+    expect(find.byTooltip('Ask ScholarBird AI'), findsOneWidget);
+
+    final greetingRect =
+        tester.getRect(find.text('Find scholarships that fit you.'));
+    final sponsorRect = tester.getRect(find.byTooltip('Visit goflybd.com'));
+    final birdRect = tester.getRect(find.byTooltip('Ask ScholarBird AI'));
+
+    // Main content shifts left near sidebar instead of centering with huge left gap.
+    expect(greetingRect.left, lessThan(320));
+    expect(greetingRect.right, lessThanOrEqualTo(sponsorRect.left));
+
+    // Taller sponsor card (> 520px on 1080p) leaves bottom space with bird positioned low.
+    expect(sponsorRect.height, greaterThan(520));
+    expect(sponsorRect.bottom, lessThan(birdRect.top));
+    final spaceMidY = (sponsorRect.bottom + (1080 - 16)) / 2;
+    expect(birdRect.center.dy, greaterThan(spaceMidY));
+
+    // Compact web viewport hides the desktop sponsor rail cleanly.
+    tester.view.physicalSize = const Size(390, 844);
+    await tester.pumpWidget(
+      KeyedSubtree(
+        key: const ValueKey<String>('sponsor-rail-compact'),
+        child: ScholarBirdWebApp(dependencies: _buildDeps()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Visit goflybd.com'), findsNothing);
+    expect(find.byTooltip('Ask ScholarBird AI'), findsOneWidget);
+
+    // Patrol flight moves bird horizontally right and back left on wide web.
+    WebShellScreen.debugForceBirdPatrol = true;
+    addTearDown(() => WebShellScreen.debugForceBirdPatrol = null);
+    tester.view.physicalSize = const Size(1920, 1080);
+    await tester.pumpWidget(
+      KeyedSubtree(
+        key: const ValueKey<String>('sponsor-rail-patrol'),
+        child: ScholarBirdWebApp(dependencies: _buildDeps()),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.pump(const Duration(milliseconds: 50));
+    final xStart = tester.getRect(find.byTooltip('Ask ScholarBird AI')).center.dx;
+    await tester.pump(const Duration(milliseconds: 1200));
+    final xRight = tester.getRect(find.byTooltip('Ask ScholarBird AI')).center.dx;
+    expect(xRight, greaterThan(xStart + 20));
+    final flipWhileMovingRight = tester.widget<Transform>(
+      find
+          .ancestor(
+            of: find.byTooltip('Ask ScholarBird AI'),
+            matching: find.byType(Transform),
+          )
+          .first,
+    );
+    expect(flipWhileMovingRight.transform.storage[0], greaterThan(0));
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pump(const Duration(milliseconds: 1600));
+    final xReturnLeft =
+        tester.getRect(find.byTooltip('Ask ScholarBird AI')).center.dx;
+    expect(xReturnLeft, lessThan(xRight - 20));
+    final flipWhileMovingLeft = tester.widget<Transform>(
+      find
+          .ancestor(
+            of: find.byTooltip('Ask ScholarBird AI'),
+            matching: find.byType(Transform),
+          )
+          .first,
+    );
+    expect(flipWhileMovingLeft.transform.storage[0], lessThan(0));
+  });
+
+  testWidgets(
+      'WebAppScholarshipCard renders top-half banner, larger title, and preserves theme & fields',
+      (tester) async {
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    for (final scale in const [1.0, 1.4]) {
+      tester.view.physicalSize = const Size(1440, 900);
+      await tester.pumpWidget(
+        MediaQuery(
+          data: MediaQueryData(
+            size: const Size(1440, 900),
+            textScaler: TextScaler.linear(scale),
+          ),
+          child: KeyedSubtree(
+            key: ValueKey<String>('card-redesign-$scale'),
+            child: ScholarBirdWebApp(dependencies: _buildDeps()),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Scholarships').first);
+      await tester.pumpAndSettle();
+
+      final cardFinder = find.byType(WebAppScholarshipCard).first;
+      expect(cardFinder, findsOneWidget);
+      final cardRect = tester.getRect(cardFinder);
+      final bannerClipFinder = find
+          .descendant(
+            of: cardFinder,
+            matching: find.byType(ClipRRect),
+          )
+          .first;
+      final bannerRect = tester.getRect(bannerClipFinder);
+      expect((bannerRect.width - cardRect.width).abs(), lessThanOrEqualTo(2));
+      expect(bannerRect.height, greaterThanOrEqualTo(136));
+
+      final titleFinder = find.descendant(
+        of: cardFinder,
+        matching: find.text('Zeta Global Grant'),
+      );
+      expect(titleFinder, findsOneWidget);
+      final titleRect = tester.getRect(titleFinder);
+      expect(bannerRect.bottom, lessThanOrEqualTo(titleRect.top));
+
+      final titleStyle = tester.widget<Text>(titleFinder).style!;
+      expect(titleStyle.fontSize, 17.5);
+      expect(titleStyle.color, WebAppVisuals.textPrimary);
+
+      final countryFinder = find.descendant(
+        of: cardFinder,
+        matching: find.text('UK'),
+      );
+      final deadlineFinder = find.descendant(
+        of: cardFinder,
+        matching: find.text('Deadline: 2026-12-01'),
+      );
+      expect(countryFinder, findsOneWidget);
+      expect(deadlineFinder, findsOneWidget);
+      expect(
+        tester.widget<Text>(countryFinder).style?.color,
+        WebAppVisuals.textSecondary,
+      );
+      expect(
+        tester.widget<Text>(deadlineFinder).style?.color,
+        WebAppVisuals.textMuted,
+      );
+      expect(
+        find.descendant(
+          of: cardFinder,
+          matching: find.byTooltip('Save scholarship'),
+        ),
+        findsOneWidget,
+      );
+    }
+  });
+
+  testWidgets(
+      'Web Applications tab renders rich large picture cards with checklist progress on wide and compact viewports',
+      (tester) async {
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final appsRepo = _NoopApps(
+      items: [
+        ScholarshipApplication(
+          id: 'app_1',
+          userId: 'u_web',
+          scholarshipId: 's2',
+          scholarshipTitle: 'Erasmus Mundus Scholarship',
+          country: 'Europe',
+          degree: 'Master',
+          status: ApplicationStatus.submitted,
+          rawStatus: 'submitted',
+          appliedAt: DateTime(2026, 12, 6),
+          checklist: const <String, bool>{
+            'passport': true,
+            'cv': true,
+            'sop': true,
+          },
+        ),
+      ],
+    );
+
+    tester.view.physicalSize = const Size(1440, 900);
+    await tester.pumpWidget(
+      KeyedSubtree(
+        key: const ValueKey<String>('apps-wide'),
+        child: ScholarBirdWebApp(dependencies: _buildDeps(applications: appsRepo)),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Applications').first);
+    await tester.pumpAndSettle();
+
+    expect(find.byType(DataTable), findsNothing);
+    expect(find.text('My Applications'), findsOneWidget);
+    expect(find.text('1 Application'), findsOneWidget);
+    expect(find.text('Erasmus Mundus Scholarship'), findsOneWidget);
+    expect(find.text('Europe'), findsOneWidget);
+    expect(find.text('Master'), findsOneWidget);
+    expect(find.text('Submitted'), findsOneWidget);
+    expect(find.text('Dec 6, 2026'), findsOneWidget);
+    expect(find.text('Checklist · 3 / 7 completed'), findsOneWidget);
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+
+    await tester.tap(find.text('Checklist'));
+    await tester.pumpAndSettle();
+    expect(find.text('Application Status'), findsOneWidget);
+    expect(find.text('Valid Passport'), findsOneWidget);
+
+    // Compact layout with 1.4x font scale renders cleanly without overflow.
+    tester.view.physicalSize = const Size(390, 844);
+    await tester.pumpWidget(
+      MediaQuery(
+        data: const MediaQueryData(
+          size: Size(390, 844),
+          textScaler: TextScaler.linear(1.4),
+        ),
+        child: KeyedSubtree(
+          key: const ValueKey<String>('apps-compact'),
+          child: _wrapWeb(
+            _buildDeps(applications: appsRepo),
+            const Scaffold(body: ApplicationsListView()),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Erasmus Mundus Scholarship'), findsOneWidget);
+    expect(find.text('Checklist · 3 / 7 completed'), findsOneWidget);
+  });
+
+  testWidgets(
+      'Mentors listing & MentorDetailView resolve Supabase mentor photos and render rich profile UI',
+      (tester) async {
+    const armanPhoto =
+        'https://unhqqupfesjhjzjioweg.supabase.co/storage/v1/object/public/mentor-images/mentors-marketplace/arman.jpg';
+    expect(
+      FirestoreMappers.resolveMentorPhotoUrl({'profilePhoto': armanPhoto}),
+      armanPhoto,
+    );
+    expect(
+      FirestoreMappers.resolveMentorPhotoUrl({
+        'image': 'mentors-marketplace/arman.jpg',
+      }),
+      '${SupabaseConfig.url}/storage/v1/object/public/${SupabaseConfig.mentorImagesBucket}/mentors-marketplace/arman.jpg',
+    );
+
+    final mentorsRepo = _NoopMentors(
+      initialMentors: const [
+        MentorProfile(
+          id: 'arman_id',
+          name: 'Arman Hossain',
+          profilePhoto: armanPhoto,
+          designation: 'Graduate Research Mentor',
+          university: 'PSTU',
+          country: 'Bangladesh',
+          education: ['B.Sc. in Computer Science, PSTU'],
+          expertise: ['SOP Review', 'DAAD & Erasmus'],
+          yearsExperience: 4,
+          languages: ['English', 'Bangla'],
+          bio: 'A motivated person who always stay positive',
+          whatsapp: '+8801700000000',
+          email: 'arman@scholarbird.app',
+          hourlyPrice: 200,
+          packagePrice: 1500,
+          currency: 'BDT',
+          rating: 4.9,
+          totalReviews: 12,
+          successRate: 94,
+          studentsHelped: 45,
+          responseTime: 'Within 2 hrs',
+          availability: 'Weekends & Evenings',
+          verified: true,
+          premiumOnly: true,
+          testimonials: [
+            MentorTestimonial(
+              authorName: 'Nadia Rahman',
+              comment: 'Very clear feedback on my Erasmus SOP.',
+              rating: 5,
+            ),
+          ],
+        ),
+      ],
+    );
+
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      KeyedSubtree(
+        key: const ValueKey<String>('mentors-wide'),
+        child: ScholarBirdWebApp(dependencies: _buildDeps(mentors: mentorsRepo)),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Mentors').first);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Find your mentor'), findsOneWidget);
+    expect(find.text('Reference Point'), findsOneWidget);
+    expect(find.text('Arman Hossain'), findsOneWidget);
+    final listingImages = tester.widgetList<Image>(
+      find.descendant(
+        of: find.byType(MentorMarketplaceView),
+        matching: find.byType(Image),
+      ),
+    );
+    expect(
+      listingImages.any(
+        (img) =>
+            img.image is NetworkImage &&
+            (img.image as NetworkImage).url == armanPhoto,
+      ),
+      isTrue,
+    );
+
+    await tester.tap(find.text('Arman Hossain'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('About Mentor'), findsOneWidget);
+    expect(find.text('Academic Background'), findsOneWidget);
+    expect(find.text('Areas of Expertise'), findsOneWidget);
+    expect(find.text('Available Packages'), findsOneWidget);
+    expect(find.text('WhatsApp'), findsWidgets);
+    expect(find.text('Email'), findsWidgets);
+    expect(find.text('Chat on WhatsApp'), findsOneWidget);
+    expect(find.text('94%'), findsOneWidget);
+    expect(find.text('45+'), findsOneWidget);
+    expect(find.text('Nadia Rahman'), findsOneWidget);
+
+    final detailImages = tester.widgetList<Image>(
+      find.descendant(
+        of: find.byType(MentorDetailView),
+        matching: find.byType(Image),
+      ),
+    );
+    expect(
+      detailImages.any(
+        (img) =>
+            img.image is NetworkImage &&
+            (img.image as NetworkImage).url == armanPhoto,
+      ),
+      isTrue,
+    );
+
+    // Wide layout places big portrait on the right of full details column.
+    final aboutRect = tester.getRect(find.text('About Mentor'));
+    final bigPhotoRect = tester.getRect(
+      find.descendant(
+        of: find.byType(MentorDetailView),
+        matching: find.byType(Image),
+      ).first,
+    );
+    expect(bigPhotoRect.width, greaterThanOrEqualTo(350));
+    expect(bigPhotoRect.height, greaterThanOrEqualTo(400));
+    expect(bigPhotoRect.left, greaterThan(aboutRect.right));
+
+    // Compact profile viewport with 1.4x font scale renders cleanly without overflow.
+    tester.view.physicalSize = const Size(390, 844);
+    await tester.pumpWidget(
+      MediaQuery(
+        data: const MediaQueryData(
+          size: Size(390, 844),
+          textScaler: TextScaler.linear(1.4),
+        ),
+        child: KeyedSubtree(
+          key: const ValueKey<String>('mentor-detail-compact'),
+          child: _wrapWeb(
+            _buildDeps(mentors: mentorsRepo),
+            MentorDetailView(
+              mentor: (await mentorsRepo.watchMentors().first).first,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('About Mentor'), findsOneWidget);
+    expect(find.text('Available Packages'), findsOneWidget);
+  });
+
+  testWidgets(
+      'Reference Point on Web renders search, department filters, faculty cards, and actions',
+      (tester) async {
+    final mentorsRepo = _NoopMentors(
+      facultyReferences: const <Mentor>[
+        Mentor(
+          id: 'oth-001',
+          name: 'Dr. Asif Mahmud',
+          designation: 'Professor',
+          department: MentorDepartment.others,
+          university: 'University of Dhaka',
+          researchInterests: ['Applied Mathematics', 'Numerical Analysis'],
+          bio: 'Builds numerical models for epidemiology and climate studies.',
+          email: 'asif.mahmud@du.ac.bd',
+          phone: '+880-2-9661900 Ext. 4156',
+          officeRoom: 'Math 312',
+          availableDays: ['Sun', 'Thu'],
+          availableTime: '1:00 PM – 3:00 PM',
+        ),
+        Mentor(
+          id: 'cs-001',
+          name: 'Dr. Ayesha Rahman',
+          designation: 'Professor',
+          department: MentorDepartment.computerScience,
+          university: 'North South University',
+          researchInterests: ['Machine Learning', 'NLP'],
+          bio: 'Leads the Language Intelligence Lab focused on low-resource NLP.',
+          email: 'ayesha.rahman@northsouth.edu',
+          phone: '+880-2-55668200 Ext. 2145',
+          officeRoom: 'NAC 512',
+          availableDays: ['Sun', 'Tue'],
+          availableTime: '11:00 AM – 1:00 PM',
+        ),
+      ],
+    );
+
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      KeyedSubtree(
+        key: const ValueKey<String>('reference-point-wide'),
+        child: _wrapWeb(
+          _buildDeps(mentors: mentorsRepo),
+          const FacultyReferencePointView(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Reference Point'), findsOneWidget);
+    expect(find.text('Dr. Asif Mahmud'), findsOneWidget);
+    expect(find.text('Dr. Ayesha Rahman'), findsOneWidget);
+    expect(find.text('DM'), findsOneWidget);
+    expect(find.text('DR'), findsOneWidget);
+    expect(find.text('Email'), findsWidgets);
+    expect(find.text('Call'), findsWidgets);
+    expect(find.text('Copy'), findsWidgets);
+
+    // Department filter chip filters cleanly to Computer Science only.
+    await tester.tap(find.text('Computer Science'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Dr. Ayesha Rahman'), findsOneWidget);
+    expect(find.text('Dr. Asif Mahmud'), findsNothing);
+  });
+
   testWidgets('AdminConsoleView Users tab grants Pro membership cleanly',
       (tester) async {
     tester.view.physicalSize = const Size(1280, 800);
@@ -1503,5 +2094,227 @@ void main() {
     await tester.tap(find.widgetWithText(OutlinedButton, 'I Verified'));
     await tester.pumpAndSettle();
     expect(find.text('Verify your email address'), findsNothing);
+  });
+
+  test('ScholarshipFlyerParser extracts JSON and notice tables accurately', () {
+    const sampleNotice = '''
+High Commission of New Zealand Scholarships 2027 (Fully Funded)
+University: University of Auckland, University of Otago, Victoria University
+Degree Level: Bachelor's, Postgraduate Diploma, Master's, PhD
+Scholarship Coverage: Fully Funded
+Award Country: New Zealand
+Last Date: Varies
+Eligibility Criteria: Meet university academic and English language requirements.
+Popular Program Areas: Information Technology, Engineering, Business
+apply link: study.abgram.in
+''';
+    final heuristic =
+        ScholarshipFlyerParser.parseNoticeTextHeuristic(sampleNotice);
+    expect(heuristic.title,
+        contains('High Commission of New Zealand Scholarships 2027'));
+    expect(heuristic.university, contains('University of Auckland'));
+    expect(heuristic.country, 'New Zealand');
+    expect(heuristic.degree, contains('PhD'));
+    expect(heuristic.funding, 'Fully Funded');
+    expect(heuristic.deadline, 'Varies');
+    expect(heuristic.field, contains('Information Technology'));
+    expect(heuristic.officialUrl, 'https://study.abgram.in');
+
+    final fromJson = ScholarshipFlyerParser.parseGeminiResponse('''
+```json
+{
+  "title": "High Commission of New Zealand Scholarships 2027",
+  "university": "University of Auckland, University of Otago",
+  "country": "New Zealand",
+  "degree": "Bachelor's, Master's, PhD",
+  "field": "IT, Engineering, Agriculture",
+  "funding": "Fully Funded",
+  "amount": "Full Tuition + Stipend",
+  "deadline": "2027-05-31",
+  "officialUrl": "study.abgram.in",
+  "eligibility": ["Citizens of partner countries"],
+  "benefits": ["Tuition fees"],
+  "documents": ["Transcript"],
+  "minCgpa": 3.25,
+  "ieltsRequired": true,
+  "researchRequired": false,
+  "description": "Supports students from partner countries in New Zealand."
+}
+```
+''');
+    expect(fromJson.title, 'High Commission of New Zealand Scholarships 2027');
+    expect(fromJson.officialUrl, 'https://study.abgram.in');
+    expect(fromJson.minCgpa, 3.25);
+    expect(fromJson.ieltsRequired, isTrue);
+  });
+
+  testWidgets(
+      'Web Admin & Moderator Scholarships tabs render rich left-pic cards, AI Camera flyer scan, and preserve mobile UI',
+      (tester) async {
+    final pngBytes = Uint8List.fromList(const <int>[
+      0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
+      0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+      0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00,
+      0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+      0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
+      0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ]);
+    final visionAi = _FakeMultimodalAi('''
+{
+  "title": "High Commission of New Zealand Scholarships 2027",
+  "university": "University of Auckland, University of Otago",
+  "country": "New Zealand",
+  "degree": "Bachelor's, Master's, PhD",
+  "field": "IT, Engineering, Business",
+  "funding": "Fully Funded",
+  "amount": "Full Tuition + Living Allowance",
+  "deadline": "2027-06-30",
+  "officialUrl": "study.abgram.in",
+  "eligibility": ["Partner country citizen"],
+  "benefits": ["Tuition + Flights"],
+  "documents": ["Passport", "Transcript"],
+  "minCgpa": 3.0,
+  "ieltsRequired": true,
+  "researchRequired": false,
+  "description": "Official High Commission of New Zealand Scholarships 2027 programme."
+}
+''');
+    final repo = _MutableAdminScholarships(const <Scholarship>[
+      Scholarship(
+        id: 'sch_existing',
+        title: 'Romania Gov Grant',
+        university: 'University of Bucharest',
+        country: 'Romania',
+        degree: 'Master',
+        funding: 'Fully Funded',
+        deadline: '2027-04-30',
+        field: 'Engineering',
+        description: 'Romanian Ministry grant.',
+      ),
+    ]);
+
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    // 1. Web Admin Panel -> Scholarships tab shows rich cards + wide AI Camera Add dialog.
+    await tester.pumpWidget(
+      ScholarshipMediaCaptureScope(
+        captureFromCamera: (_) async => PickedScholarshipMedia(
+          fileName: 'nz_flyer.png',
+          bytes: pngBytes,
+          mimeType: 'image/png',
+        ),
+        pickFromGallery: (_) async => PickedScholarshipMedia(
+          fileName: 'nz_campus.png',
+          bytes: pngBytes,
+          mimeType: 'image/png',
+        ),
+        child: _wrapWeb(
+          _buildDeps(scholarships: repo, ai: visionAi),
+          AdminConsoleView(onSignedOut: () {}),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Scholarships').first);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Scholarships Catalogue'), findsOneWidget);
+    expect(find.text('Country: Romania'), findsOneWidget);
+    expect(find.text('Degree: Master'), findsOneWidget);
+    expect(find.text('Funded: Fully Funded'), findsOneWidget);
+    expect(find.text('Deadline: 2027-04-30'), findsOneWidget);
+
+    await tester.tap(find.text('Add Scholarship'));
+    await tester.pumpAndSettle();
+
+    // Dialog should use wide studio dimensions (> 900px width) on 1440px screen.
+    final dialogRect = tester.getRect(find.byType(WebScholarshipEditorDialog));
+    expect(dialogRect.width, greaterThan(900));
+
+    // Tap AI Camera Scan in the dialog header -> scans photo via Vision AI -> fills fields cleanly.
+    await tester.tap(
+      find.descendant(
+        of: find.byType(WebScholarshipEditorDialog),
+        matching: find.text('AI Camera Scan'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(visionAi.imageCallCount, 1);
+    expect(
+      find.text('High Commission of New Zealand Scholarships 2027'),
+      findsOneWidget,
+    );
+
+    await tester.tap(find.text('Save & Publish'));
+    await tester.pumpAndSettle();
+    expect(repo.createdPayloads.length, 1);
+    expect(repo.createdPayloads.first['funding'], 'Fully Funded');
+    expect(repo.createdPayloads.first['fundingType'], 'Fully Funded');
+    expect(repo.createdPayloads.first['country'], 'New Zealand');
+    expect(repo.createdPayloads.first['deadline'], '2027-06-30');
+    expect(repo.createdPayloads.first['isHidden'], isFalse);
+
+    // 2. Web Moderator Panel -> includes Scholarships tab and obeys Firestore update allowlist.
+    await tester.pumpWidget(
+      ScholarshipMediaCaptureScope(
+        captureFromCamera: (_) async => null,
+        pickFromGallery: (_) async => null,
+        child: _wrapWeb(
+          _buildDeps(scholarships: repo, ai: visionAi),
+          ModeratorWorkspaceView(onSignedOut: () {}),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Scholarships').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Moderator · Scholarships Management'), findsOneWidget);
+    expect(find.byTooltip('Delete Scholarship'), findsNothing);
+
+    await tester.tap(find.text('Edit').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save & Publish'));
+    await tester.pumpAndSettle();
+
+    expect(repo.updatedPayloads.length, 1);
+    final modUpdate = repo.updatedPayloads.first;
+    expect(modUpdate.containsKey('funding'), isTrue);
+    expect(modUpdate.containsKey('fundingType'), isTrue);
+    expect(modUpdate.containsKey('university'), isFalse);
+    expect(modUpdate.containsKey('imageUrl'), isFalse);
+    expect(modUpdate.containsKey('officialUrl'), isFalse);
+    expect(modUpdate.containsKey('featured'), isFalse);
+
+    // 3. Mobile Moderator Workspace stays untouched (no Scholarships tab).
+    tester.view.physicalSize = const Size(390, 844);
+    final mobileDeps = ScholarBirdDependencies(
+      config: const AppConfig(target: AppPlatformTarget.mobile),
+      authRepository: _StatefulAuth(),
+      userRepository: _MutableUsers(const UserProfile(uid: 'u_mob', name: 'Mod')),
+      scholarshipRepository: repo,
+      applicationRepository: _NoopApps(),
+      subscriptionRepository: _NoopSub(),
+      communityRepository: _NoopCommunity(),
+      mentorRepository: _NoopMentors(),
+      aiRepository: visionAi,
+      moderationRepository: _NoopMod(),
+      knowledgeRepository: _NoopKnowledge(),
+      functionsGateway: _NoopGateway(),
+    );
+    await tester.pumpWidget(
+      ScholarBirdScope(
+        dependencies: mobileDeps,
+        child: MaterialApp(
+          theme: ScholarBirdTheme.light(),
+          home: ModeratorWorkspaceView(onSignedOut: () {}),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Scholarships'), findsNothing);
   });
 }

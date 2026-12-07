@@ -3,6 +3,8 @@
 library scholarbird_presentation;
 
 export 'admin/admin_console_view.dart';
+export 'admin/scholarship_media_capture.dart';
+export 'admin/web_scholarship_manager.dart';
 export 'ai_hub/ai_hub_views.dart';
 export 'auth/auth_views.dart';
 export 'community/community_views.dart';

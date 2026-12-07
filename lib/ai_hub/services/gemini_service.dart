@@ -64,8 +64,7 @@ class GeminiService {
       prompt: _recommendationPrompt(user, scholarships),
       responseMimeType: 'application/json',
       parser: (raw) => raw ?? '',
-      busyMessage:
-          'Gemini is temporarily busy. Please try again in a moment.',
+      busyMessage: 'Gemini is temporarily busy. Please try again in a moment.',
     );
     return _parseRecommendations(text);
   }
@@ -99,10 +98,9 @@ class GeminiService {
 
   String? _resolveDevApiKey() {
     if (kReleaseMode) return null;
-    final key = (_devGeminiApiKey.isNotEmpty
-            ? _devGeminiApiKey
-            : _devGoogleApiKey)
-        .trim();
+    final key =
+        (_devGeminiApiKey.isNotEmpty ? _devGeminiApiKey : _devGoogleApiKey)
+            .trim();
     if (key.isEmpty || key == 'YOUR_KEY') return null;
     return key;
   }
@@ -116,11 +114,11 @@ class GeminiService {
     if (apiKey == null) return null;
     return <GenerativeModel>[
       jsonMode
-          ? _createModel('gemini-3.5-flash', apiKey)
-          : _createStreamingModel('gemini-3.5-flash', apiKey),
+          ? _createModel('gemini-3.8-flash', apiKey)
+          : _createStreamingModel('gemini-3.8-flash', apiKey),
       jsonMode
-          ? _createModel('gemini-3.5-flash-lite', apiKey)
-          : _createStreamingModel('gemini-3.5-flash-lite', apiKey),
+          ? _createModel('gemini-3.8-flash-lite', apiKey)
+          : _createStreamingModel('gemini-3.8-flash-lite', apiKey),
     ];
   }
 
@@ -263,7 +261,9 @@ class GeminiService {
         message.contains('high demand');
   }
 
-  String _recommendationPrompt(UserProfile user, List<Scholarship> scholarships) => '''
+  String _recommendationPrompt(
+          UserProfile user, List<Scholarship> scholarships) =>
+      '''
 You are ScholarBird's scholarship advisor. Select the top five matching entries only from SCHOLARSHIPS. Use the applicant profile and scholarship eligibility. Do not invent scholarships or requirements.
 
 APPLICANT PROFILE:

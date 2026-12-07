@@ -3,6 +3,7 @@ import 'package:scholarbird_core/scholarbird_core.dart';
 import 'package:scholarbird_design_system/scholarbird_design_system.dart';
 import 'package:scholarbird_presentation/scholarbird_presentation.dart';
 
+import '../presentation/screens/web_scholarship_camera.dart';
 import 'router/web_router.dart';
 
 class ScholarBirdWebApp extends StatefulWidget {
@@ -41,12 +42,16 @@ class _ScholarBirdWebAppState extends State<ScholarBirdWebApp> {
       dependencies: widget.dependencies,
       child: SubscriptionScope(
         controller: _subscriptionController,
-        child: MaterialApp(
-          title: 'ScholarBird',
-          debugShowCheckedModeBanner: false,
-          theme: ScholarBirdTheme.light(),
-          initialRoute: ScholarBirdRoutes.home,
-          onGenerateRoute: WebRouter.onGenerateRoute,
+        child: ScholarshipMediaCaptureScope(
+          captureFromCamera: captureWebScholarshipFromCamera,
+          pickFromGallery: pickWebScholarshipImage,
+          child: MaterialApp(
+            title: 'ScholarBird',
+            debugShowCheckedModeBanner: false,
+            theme: ScholarBirdTheme.light(),
+            initialRoute: ScholarBirdRoutes.home,
+            onGenerateRoute: WebRouter.onGenerateRoute,
+          ),
         ),
       ),
     );

@@ -2,6 +2,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:scholarbird_core/scholarbird_core.dart';
 import 'package:scholarbird_domain/scholarbird_domain.dart';
 
+import '../data/bundled_faculty_references.dart';
 import '../mappers/firestore_mappers.dart';
 
 class FirebaseCommunityRepository implements CommunityRepository {
@@ -334,33 +335,71 @@ class FirebaseMentorRepository
 
   @override
   Future<List<Mentor>> fetchFacultyReferences() async {
-    final snap = await _db.collection(kCollectionReferencePoints).get();
-    return snap.docs.map((d) {
-      final data = d.data();
-      return Mentor(
-        id: d.id,
-        name: (data['name'] ?? '').toString(),
-        designation: (data['designation'] ?? '').toString(),
-        department: MentorDepartment.fromString(data['department']?.toString()),
-        university: (data['university'] ?? '').toString(),
-        researchInterests:
-            FirestoreMappers.stringList(data['researchInterests']),
-        bio: (data['bio'] ?? '').toString(),
-        email: (data['email'] ?? '').toString(),
-        photoUrl: data['photoUrl']?.toString(),
-        phone: data['phone']?.toString(),
-        officeRoom: data['officeRoom']?.toString(),
-        availableDays: FirestoreMappers.stringList(data['availableDays']),
-        availableTime: data['availableTime']?.toString(),
-      );
-    }).toList();
+    final byId = <String, Mentor>{};
+    final hiddenIds = <String>{};
+    try {
+      final snap = await _db.collection(kCollectionReferencePoints).get();
+      for (final d in snap.docs) {
+        final data = d.data();
+        if (data['isHidden'] == true || data['disabled'] == true) {
+          hiddenIds.add(d.id);
+          continue;
+        }
+        final resolvedPhoto = FirestoreMappers.resolveMentorPhotoUrl(data);
+        byId[d.id] = Mentor(
+          id: d.id,
+          name: (data['name'] ?? '').toString(),
+          designation: (data['designation'] ?? '').toString(),
+          department:
+              MentorDepartment.fromString(data['department']?.toString()),
+          university: (data['university'] ?? '').toString(),
+          researchInterests:
+              FirestoreMappers.stringList(data['researchInterests']),
+          bio: (data['bio'] ?? '').toString(),
+          email: (data['email'] ?? '').toString(),
+          photoUrl: resolvedPhoto.isEmpty ? null : resolvedPhoto,
+          phone: data['phone']?.toString(),
+          officeRoom: data['officeRoom']?.toString(),
+          availableDays: FirestoreMappers.stringList(data['availableDays']),
+          availableTime: data['availableTime']?.toString(),
+        );
+      }
+    } catch (_) {
+      // Fall back to bundled reference contacts when offline or unseeded.
+    }
+    final merged = <Mentor>[
+      for (final m in kBundledFacultyReferences)
+        if (!byId.containsKey(m.id) && !hiddenIds.contains(m.id)) m,
+      ...byId.values,
+    ];
+    merged.sort(
+      (a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()),
+    );
+    return merged;
   }
 
   MentorProfile _profileFromMap(String id, Map<String, dynamic> map) {
+    final resolvedPhoto = FirestoreMappers.resolveMentorPhotoUrl(map);
+    final rawTestimonials = map['testimonials'];
+    final testimonials = <MentorTestimonial>[];
+    if (rawTestimonials is List) {
+      for (final item in rawTestimonials) {
+        if (item is Map) {
+          testimonials.add(
+            MentorTestimonial(
+              authorName: (item['authorName'] ?? item['author'] ?? '').toString(),
+              comment: (item['comment'] ?? item['quote'] ?? '').toString(),
+              rating: FirestoreMappers.asDouble(item['rating'], 5),
+              dateLabel: (item['dateLabel'] ?? item['country'] ?? '').toString(),
+            ),
+          );
+        }
+      }
+    }
     return MentorProfile(
       id: id,
       name: (map['name'] ?? '').toString(),
-      profilePhoto: map['profilePhoto']?.toString(),
+      profilePhoto: resolvedPhoto.isEmpty ? null : resolvedPhoto,
       designation: (map['designation'] ?? '').toString(),
       university: (map['university'] ?? '').toString(),
       country: (map['country'] ?? '').toString(),
@@ -383,6 +422,7 @@ class FirebaseMentorRepository
       featured: map['featured'] == true,
       verified: map['verified'] == true,
       premiumOnly: map['premiumOnly'] == true,
+      testimonials: testimonials,
       disabled: map['disabled'] == true,
     );
   }

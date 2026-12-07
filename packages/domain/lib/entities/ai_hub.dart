@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:meta/meta.dart';
 
 /// Pure Dart entities for the ScholarBird AI Hub.
@@ -216,4 +218,61 @@ class ChatMessage {
   final DateTime createdAt;
 
   bool get isAssistant => role == ChatRole.assistant;
+
+  ChatMessage copyWith({
+    String? id,
+    ChatRole? role,
+    String? content,
+    DateTime? createdAt,
+  }) =>
+      ChatMessage(
+        id: id ?? this.id,
+        role: role ?? this.role,
+        content: content ?? this.content,
+        createdAt: createdAt ?? this.createdAt,
+      );
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'id': id,
+        'role': role.name,
+        'content': content,
+        'createdAt': createdAt.toIso8601String(),
+      };
+
+  static ChatMessage? tryFromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final id = raw['id']?.toString().trim() ?? '';
+    final roleRaw = raw['role']?.toString().trim().toLowerCase() ?? 'user';
+    final content = raw['content']?.toString() ?? '';
+    final createdRaw = raw['createdAt']?.toString() ?? '';
+    if (content.trim().isEmpty) return null;
+
+    final role = switch (roleRaw) {
+      'assistant' => ChatRole.assistant,
+      'system' => ChatRole.system,
+      _ => ChatRole.user,
+    };
+
+    return ChatMessage(
+      id: id.isEmpty ? DateTime.now().microsecondsSinceEpoch.toString() : id,
+      role: role,
+      content: content,
+      createdAt: DateTime.tryParse(createdRaw) ?? DateTime.now(),
+    );
+  }
+
+  static String encodeList(List<ChatMessage> messages) => jsonEncode(
+        messages.map((m) => m.toJson()).toList(),
+      );
+
+  static List<ChatMessage> decodeList(String? raw) {
+    if (raw == null || raw.trim().isEmpty) return const <ChatMessage>[];
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return const <ChatMessage>[];
+      return decoded.map(tryFromJson).whereType<ChatMessage>().toList();
+    } catch (_) {
+      return const <ChatMessage>[];
+    }
+  }
 }

@@ -621,7 +621,7 @@ class _ScholarshipDiscoveryViewState extends State<ScholarshipDiscoveryView> {
                             mainAxisSpacing: 14,
                             crossAxisSpacing: 14,
                             mainAxisExtent:
-                                (widget.cardBuilder != null ? 248 : 222) *
+                                (widget.cardBuilder != null ? 320 : 222) *
                                     textScale,
                           ),
                           delegate: SliverChildBuilderDelegate(
@@ -1049,7 +1049,6 @@ class ApplicationsListView extends StatelessWidget {
   Widget build(BuildContext context) {
     final deps = ScholarBirdScope.of(context);
     final uid = deps.authRepository.currentUser?.uid;
-    final isWide = ScholarBirdBreakpoints.isWide(context);
     if (uid == null) {
       return const ScholarBirdStateView.empty(
         icon: Icons.lock_outline,
@@ -1079,81 +1078,344 @@ class ApplicationsListView extends StatelessWidget {
             message: 'No applications yet. Track a scholarship to begin.',
           );
         }
-        if (isWide) {
-          return Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 1080),
-              child: ListView(
-                padding: const EdgeInsets.all(20),
-                children: [
-                  ScholarBirdDataTableCard(
-                    columns: const [
-                      DataColumn(label: Text('Scholarship')),
-                      DataColumn(label: Text('Country')),
-                      DataColumn(label: Text('Status')),
-                      DataColumn(label: Text('Open')),
-                    ],
-                    rows: apps
-                        .map((app) => DataRow(
-                              cells: [
-                                DataCell(Text(app.scholarshipTitle,
-                                    style: AppText.label)),
-                                DataCell(Text(app.country)),
-                                DataCell(ScholarBirdStatusBadge(
-                                  label: app.status.label,
-                                  tone: _tone(app),
-                                )),
-                                DataCell(
-                                  TextButton(
-                                    onPressed: () => Navigator.of(context).push(
-                                      MaterialPageRoute<void>(
-                                        builder: (_) => ApplicationDetailView(
-                                            application: app),
-                                      ),
+
+        return StreamBuilder<List<Scholarship>>(
+          stream: deps.scholarshipRepository.watchScholarships(),
+          builder: (context, scholSnap) {
+            final scholarships = scholSnap.data ?? const <Scholarship>[];
+            final byId = <String, Scholarship>{
+              for (final s in scholarships) s.id: s,
+            };
+            final byTitle = <String, Scholarship>{
+              for (final s in scholarships)
+                if (s.title.trim().isNotEmpty) s.title.trim().toLowerCase(): s,
+            };
+
+            return Align(
+              alignment: Alignment.topLeft,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 1080),
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final isWideCard = constraints.maxWidth >= 640;
+                    return ListView.separated(
+                      padding: const EdgeInsets.all(20),
+                      itemCount: apps.length + 1,
+                      separatorBuilder: (_, idx) =>
+                          SizedBox(height: idx == 0 ? 16 : 14),
+                      itemBuilder: (context, index) {
+                        if (index == 0) {
+                          return Row(
+                            children: [
+                              const Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text('My Applications',
+                                        style: AppText.headline),
+                                    SizedBox(height: 4),
+                                    Text(
+                                      'Track submission status and complete required checklists',
+                                      style: AppText.subtitle,
                                     ),
-                                    child: const Text('Checklist'),
-                                  ),
+                                  ],
                                 ),
-                              ],
-                            ))
-                        .toList(),
-                  ),
-                ],
+                              ),
+                              const SizedBox(width: 12),
+                              ScholarBirdStatusBadge(
+                                label: apps.length == 1
+                                    ? '1 Application'
+                                    : '${apps.length} Applications',
+                                icon: Icons.assignment_turned_in_outlined,
+                              ),
+                            ],
+                          );
+                        }
+
+                        final app = apps[index - 1];
+                        final matched = byId[app.scholarshipId] ??
+                            byTitle[app.scholarshipTitle.trim().toLowerCase()];
+                        return _ApplicationCard(
+                          application: app,
+                          matchedScholarship: matched,
+                          tone: _tone(app),
+                          isWideCard: isWideCard,
+                          onOpen: () => Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) =>
+                                  ApplicationDetailView(application: app),
+                            ),
+                          ),
+                        );
+                      },
+                    );
+                  },
+                ),
               ),
-            ),
-          );
-        }
-        return Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 860),
-            child: ListView.separated(
-              padding: const EdgeInsets.all(20),
-              itemCount: apps.length,
-              separatorBuilder: (_, __) => const SizedBox(height: 10),
-              itemBuilder: (_, idx) {
-                final app = apps[idx];
-                return Card(
-                  child: ListTile(
-                    title: Text(app.scholarshipTitle, style: AppText.title),
-                    subtitle: Text(app.country),
-                    trailing: ScholarBirdStatusBadge(
-                      label: app.status.label,
-                      tone: _tone(app),
-                    ),
-                    onTap: () => Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => ApplicationDetailView(application: app),
-                      ),
-                    ),
-                  ),
-                );
-              },
-            ),
-          ),
+            );
+          },
         );
       },
     );
   }
+}
+
+class _ApplicationCard extends StatelessWidget {
+  const _ApplicationCard({
+    required this.application,
+    required this.matchedScholarship,
+    required this.tone,
+    required this.isWideCard,
+    required this.onOpen,
+  });
+
+  static const int _totalChecklistItems = 7;
+
+  final ScholarshipApplication application;
+  final Scholarship? matchedScholarship;
+  final ScholarBirdTone tone;
+  final bool isWideCard;
+  final VoidCallback onOpen;
+
+  String _formatDate(DateTime? date) {
+    if (date == null) {
+      return 'Tracked application';
+    }
+    const months = <String>[
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
+    ];
+    return '${months[date.month - 1]} ${date.day}, ${date.year}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final imageUrl = application.imageUrl.trim().isNotEmpty
+        ? application.imageUrl.trim()
+        : (matchedScholarship?.imageUrl.trim() ?? '');
+    final country = application.country.trim().isNotEmpty
+        ? application.country.trim()
+        : (matchedScholarship?.country.trim().isNotEmpty == true
+            ? matchedScholarship!.country.trim()
+            : 'Global');
+    final degree = application.degree.trim().isNotEmpty
+        ? application.degree.trim()
+        : (matchedScholarship?.degree.trim() ?? '');
+    final completed = application.checklist.values.where((v) => v).length;
+    final clampedCompleted = completed.clamp(0, _totalChecklistItems);
+    final progress = clampedCompleted / _totalChecklistItems;
+    final title = application.scholarshipTitle.trim().isEmpty
+        ? 'Scholarship Application'
+        : application.scholarshipTitle.trim();
+
+    final picture = ClipRRect(
+      borderRadius: BorderRadius.circular(16),
+      child: SizedBox(
+        width: isWideCard ? 248 : double.infinity,
+        height: isWideCard ? 184 : 168,
+        child: imageUrl.isEmpty
+            ? const _ApplicationBannerFallback()
+            : Image.network(
+                imageUrl,
+                fit: BoxFit.cover,
+                errorBuilder: (_, __, ___) =>
+                    const _ApplicationBannerFallback(),
+              ),
+      ),
+    );
+
+    final details = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: Text(
+                title,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: AppText.headline.copyWith(
+                  fontSize: 19,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ),
+            const SizedBox(width: 12),
+            ScholarBirdStatusBadge(
+              label: application.status.label,
+              tone: tone,
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        Wrap(
+          spacing: 16,
+          runSpacing: 6,
+          children: [
+            _ApplicationMetaItem(
+              icon: Icons.public_rounded,
+              label: country,
+            ),
+            if (degree.isNotEmpty)
+              _ApplicationMetaItem(
+                icon: Icons.school_outlined,
+                label: degree,
+              ),
+            _ApplicationMetaItem(
+              icon: Icons.event_outlined,
+              label: _formatDate(application.appliedAt),
+            ),
+          ],
+        ),
+        const SizedBox(height: 14),
+        Text(
+          'Checklist · $clampedCompleted / $_totalChecklistItems completed',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: AppText.label,
+        ),
+        const SizedBox(height: 6),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(999),
+          child: LinearProgressIndicator(
+            value: progress,
+            minHeight: 7,
+            backgroundColor: ScholarBirdColors.primarySoft,
+            color: ScholarBirdColors.primary,
+          ),
+        ),
+        const SizedBox(height: 14),
+        Row(
+          children: [
+            if (application.adminNotes.trim().isNotEmpty)
+              Expanded(
+                child: Text(
+                  application.adminNotes.trim(),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppText.caption,
+                ),
+              )
+            else
+              const Spacer(),
+            const SizedBox(width: 12),
+            ElevatedButton.icon(
+              onPressed: onOpen,
+              icon: const Icon(Icons.checklist_rounded, size: 18),
+              label: const Text('Checklist'),
+            ),
+          ],
+        ),
+      ],
+    );
+
+    return Material(
+      color: ScholarBirdColors.surface,
+      borderRadius: BorderRadius.circular(20),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(20),
+        onTap: onOpen,
+        child: Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: ScholarBirdColors.border),
+            boxShadow: [
+              BoxShadow(
+                color: ScholarBirdColors.ink.withValues(alpha: 0.04),
+                blurRadius: 16,
+                offset: const Offset(0, 6),
+              ),
+            ],
+          ),
+          child: isWideCard
+              ? Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    picture,
+                    const SizedBox(width: 20),
+                    Expanded(child: details),
+                  ],
+                )
+              : Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    picture,
+                    const SizedBox(height: 14),
+                    details,
+                  ],
+                ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ApplicationBannerFallback extends StatelessWidget {
+  const _ApplicationBannerFallback();
+
+  @override
+  Widget build(BuildContext context) => DecoratedBox(
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            colors: [
+              ScholarBirdColors.primary.withValues(alpha: 0.16),
+              ScholarBirdColors.primarySoft,
+            ],
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+          ),
+        ),
+        child: const Center(
+          child: Icon(
+            Icons.school_rounded,
+            size: 46,
+            color: ScholarBirdColors.primary,
+          ),
+        ),
+      );
+}
+
+class _ApplicationMetaItem extends StatelessWidget {
+  const _ApplicationMetaItem({
+    required this.icon,
+    required this.label,
+  });
+
+  final IconData icon;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) => Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 15, color: AppColors.textMuted),
+          const SizedBox(width: 5),
+          Flexible(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: AppText.caption.copyWith(
+                fontSize: 13,
+                color: AppColors.textSecondary,
+              ),
+            ),
+          ),
+        ],
+      );
 }
 
 class ApplicationDetailView extends StatefulWidget {

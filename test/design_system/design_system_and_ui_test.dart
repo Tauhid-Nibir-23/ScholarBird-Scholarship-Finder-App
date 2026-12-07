@@ -460,6 +460,29 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    final mobileNavLabels = tester
+        .widgetList<NavigationDestination>(
+          find.descendant(
+            of: find.byType(NavigationBar),
+            matching: find.byType(NavigationDestination),
+          ),
+        )
+        .map((d) => d.label)
+        .toList();
+    expect(
+      mobileNavLabels,
+      equals(<String>['Home', 'Discover', 'AI', 'Community', 'Profile']),
+    );
+
+    await tester.tap(
+      find.descendant(
+        of: find.byType(NavigationBar),
+        matching: find.text('AI'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('AI Scholarship Recommendations'), findsOneWidget);
+
     await tester.tap(find.byTooltip('Profile & Resources'));
     await tester.pumpAndSettle();
     expect(find.text('Profile & Resources'), findsOneWidget);
@@ -485,16 +508,42 @@ void main() {
     expect(find.byType(NavigationBar), findsOneWidget);
     expect(find.byType(NavigationRail), findsNothing);
     expect(find.byIcon(Icons.menu), findsOneWidget);
-    expect(find.text('Discover'), findsOneWidget);
+    final navLabels = tester
+        .widgetList<NavigationDestination>(
+          find.descendant(
+            of: find.byType(NavigationBar),
+            matching: find.byType(NavigationDestination),
+          ),
+        )
+        .map((d) => d.label)
+        .toList();
+    expect(
+      navLabels,
+      equals(<String>['Home', 'Discover', 'AI', 'Community', 'Profile']),
+    );
     expect(
       find.descendant(
         of: find.byType(NavigationBar),
         matching: find.text('Applied'),
       ),
-      findsOneWidget,
+      findsNothing,
     );
 
-    await tester.tap(find.byTooltip('Profile & Resources'));
+    await tester.tap(
+      find.descendant(
+        of: find.byType(NavigationBar),
+        matching: find.text('AI'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('AI Scholarship Recommendations'), findsOneWidget);
+
+    await tester.tap(
+      find.descendant(
+        of: find.byType(NavigationBar),
+        matching: find.text('Profile'),
+      ),
+    );
     await tester.pumpAndSettle();
     expect(find.text('Profile & Resources'), findsOneWidget);
 

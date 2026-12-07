@@ -290,6 +290,35 @@ abstract interface class AiRepository {
   Stream<String> generateRawStream(String prompt);
 }
 
+/// Optional multimodal vision capability implemented cleanly by production AI
+/// repositories for camera/poster scholarship extraction without breaking
+/// existing test doubles.
+abstract interface class MultimodalAiRepository {
+  Future<String> generateFromImage({
+    required String prompt,
+    required List<int> imageBytes,
+    String mimeType = 'image/jpeg',
+    String? responseMimeType,
+  });
+}
+
+/// Optional scholarship banner upload capability backed by Supabase
+/// `scholarship-banners` storage without breaking test doubles.
+abstract interface class ScholarshipBannerRepository {
+  Future<String> uploadScholarshipBanner({
+    required String fileName,
+    required List<int> bytes,
+    String contentType = 'image/jpeg',
+  });
+}
+
+/// Per-user local storage contract for ScholarBird AI Chat history.
+abstract interface class ChatHistoryStore {
+  Future<List<ChatMessage>> load(String uid);
+  Future<void> save(String uid, List<ChatMessage> messages);
+  Future<void> clear(String uid);
+}
+
 abstract interface class ModerationRepository {
   Stream<List<ContentReport>> watchReports();
   Future<String> submitReport({

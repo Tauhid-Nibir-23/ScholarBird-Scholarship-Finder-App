@@ -41,6 +41,8 @@ class AppConfig {
     this.tagline = 'Fly Towards Your Future',
     this.firebaseProjectId = defaultFirebaseProjectId,
     this.functionsRegion = defaultFunctionsRegion,
+    this.geminiProxyUrl = '',
+    this.geminiModel = '',
     this.enableDemoFeatures = true,
   });
 
@@ -57,6 +59,8 @@ class AppConfig {
       'FUNCTIONS_REGION',
       defaultValue: defaultFunctionsRegion,
     );
+    const proxyUrl = String.fromEnvironment('GEMINI_PROXY_URL');
+    const modelOverride = String.fromEnvironment('GEMINI_MODEL');
     const demoOverride = bool.fromEnvironment(
       'ENABLE_DEMO_FEATURES',
       defaultValue: true,
@@ -67,6 +71,8 @@ class AppConfig {
       firebaseProjectId:
           projectId.isEmpty ? defaultFirebaseProjectId : projectId,
       functionsRegion: region.isEmpty ? defaultFunctionsRegion : region,
+      geminiProxyUrl: proxyUrl.trim(),
+      geminiModel: modelOverride.trim(),
       enableDemoFeatures: env != AppEnvironment.production && demoOverride,
     );
   }
@@ -80,6 +86,8 @@ class AppConfig {
   final String tagline;
   final String firebaseProjectId;
   final String functionsRegion;
+  final String geminiProxyUrl;
+  final String geminiModel;
   final bool enableDemoFeatures;
 
   bool get isProduction => environment == AppEnvironment.production;

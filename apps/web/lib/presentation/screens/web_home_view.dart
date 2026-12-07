@@ -114,7 +114,8 @@ class _WebHomeViewState extends State<WebHomeView> {
 
     return ColoredBox(
       color: WebAppVisuals.background,
-      child: Center(
+      child: Align(
+        alignment: Alignment.topLeft,
         child: ConstrainedBox(
           constraints: const BoxConstraints(
             maxWidth: ScholarBirdBreakpoints.maxContentWidth,
@@ -875,9 +876,7 @@ class _OurServicesGrid extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final width = MediaQuery.sizeOf(context).width;
     final textScale = MediaQuery.textScalerOf(context).scale(1.0);
-    final cols = width >= 980 ? 6 : 3;
     final tileExtent = (128 * textScale).clamp(128.0, 185.0);
 
     final items = <_ServiceItem>[
@@ -954,30 +953,35 @@ class _OurServicesGrid extends StatelessWidget {
       ),
     ];
 
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 22, 20, 0),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const _DashboardSectionHeading(
-            title: 'Our Services',
-            subtitle: 'Everything to win your scholarship',
+    return LayoutBuilder(
+      builder: (_, constraints) {
+        final cols = constraints.maxWidth >= 820 ? 6 : 3;
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(20, 22, 20, 0),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const _DashboardSectionHeading(
+                title: 'Our Services',
+                subtitle: 'Everything to win your scholarship',
+              ),
+              const SizedBox(height: 14),
+              GridView.builder(
+                itemCount: items.length,
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: cols,
+                  crossAxisSpacing: 12,
+                  mainAxisSpacing: 12,
+                  mainAxisExtent: tileExtent,
+                ),
+                itemBuilder: (_, index) => _ServiceGridCard(item: items[index]),
+              ),
+            ],
           ),
-          const SizedBox(height: 14),
-          GridView.builder(
-            itemCount: items.length,
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: cols,
-              crossAxisSpacing: 12,
-              mainAxisSpacing: 12,
-              mainAxisExtent: tileExtent,
-            ),
-            itemBuilder: (_, index) => _ServiceGridCard(item: items[index]),
-          ),
-        ],
-      ),
+        );
+      },
     );
   }
 }
@@ -1179,7 +1183,7 @@ class _TrendingScholarshipsSection extends StatelessWidget {
     final deps = ScholarBirdScope.of(context);
     final subInfo = SubscriptionScope.maybeOf(context)?.info;
     final textScale =
-        MediaQuery.textScalerOf(context).scale(1.0).clamp(1.0, 1.5);
+        MediaQuery.textScalerOf(context).scale(1).clamp(1.0, 1.5);
 
     return StreamBuilder<List<Scholarship>>(
       stream: deps.scholarshipRepository.watchScholarships(),
@@ -1219,14 +1223,14 @@ class _TrendingScholarshipsSection extends StatelessWidget {
               builder: (_, constraints) {
                 if (constraints.maxWidth < 680) {
                   return SizedBox(
-                    height: 256 * textScale,
+                    height: 326 * textScale,
                     child: ListView.separated(
                       scrollDirection: Axis.horizontal,
                       padding: const EdgeInsets.symmetric(horizontal: 20),
                       itemCount: top.length,
                       separatorBuilder: (_, __) => const SizedBox(width: 14),
                       itemBuilder: (_, idx) => SizedBox(
-                        width: 196,
+                        width: 244,
                         child: WebAppScholarshipCard(
                           scholarship: top[idx],
                           isSaved: savedIds.contains(top[idx].id),
@@ -1282,8 +1286,8 @@ class _TrendingScholarshipsSection extends StatelessWidget {
   }
 }
 
-/// Mobile-matched scholarship card featuring the gradient funding pill, icon
-/// emblem, circular bookmark button, location pin, and deadline row.
+/// Web scholarship card with a top-half banner image, overlay funding pill
+/// and bookmark action, larger title, and existing ScholarBird theme details.
 class WebAppScholarshipCard extends StatelessWidget {
   const WebAppScholarshipCard({
     super.key,
@@ -1307,6 +1311,69 @@ class WebAppScholarshipCard extends StatelessWidget {
         : (scholarship.amount.trim().isNotEmpty
             ? scholarship.amount.trim()
             : 'Scholarship');
+    final imageUrl = scholarship.imageUrl.trim();
+    final textScale =
+        MediaQuery.textScalerOf(context).scale(1).clamp(1.0, 1.5);
+
+    final titleWidget = Text(
+      scholarship.title.isEmpty ? 'Untitled scholarship' : scholarship.title,
+      maxLines: 2,
+      overflow: TextOverflow.ellipsis,
+      style: const TextStyle(
+        fontSize: 17.5,
+        fontWeight: FontWeight.w800,
+        color: WebAppVisuals.textPrimary,
+        height: 1.25,
+        letterSpacing: -0.25,
+      ),
+    );
+
+    final countryRow = Row(
+      children: [
+        const Icon(
+          Icons.place_outlined,
+          size: 14,
+          color: WebAppVisuals.textMuted,
+        ),
+        const SizedBox(width: 4),
+        Expanded(
+          child: Text(
+            scholarship.country.isEmpty ? 'Global' : scholarship.country,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              fontSize: 12.5,
+              color: WebAppVisuals.textSecondary,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+        ),
+      ],
+    );
+
+    final deadlineRow = Row(
+      children: [
+        const Icon(
+          Icons.event_outlined,
+          size: 14,
+          color: WebAppVisuals.textMuted,
+        ),
+        const SizedBox(width: 4),
+        Expanded(
+          child: Text(
+            scholarship.deadline.isEmpty
+                ? 'Rolling deadline'
+                : 'Deadline: ${scholarship.deadline}',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              fontSize: 12.5,
+              color: WebAppVisuals.textMuted,
+            ),
+          ),
+        ),
+      ],
+    );
 
     return Material(
       color: Colors.white,
@@ -1315,7 +1382,6 @@ class WebAppScholarshipCard extends StatelessWidget {
         borderRadius: BorderRadius.circular(20),
         onTap: onTap,
         child: Container(
-          padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(20),
             boxShadow: WebAppVisuals.softShadow,
@@ -1324,159 +1390,180 @@ class WebAppScholarshipCard extends StatelessWidget {
               width: selected ? 2 : 1,
             ),
           ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                decoration: BoxDecoration(
-                  gradient: WebAppVisuals.primaryGradient,
-                  borderRadius: BorderRadius.circular(999),
-                  boxShadow: WebAppVisuals.innerSoft,
-                ),
-                child: Text(
-                  badgeText,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w700,
-                    color: Colors.white,
-                    letterSpacing: 0.3,
-                  ),
-                ),
-              ),
-              const SizedBox(height: 12),
-              Row(
-                children: [
-                  Container(
-                    width: 44,
-                    height: 44,
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        colors: [
-                          WebAppVisuals.primary.withValues(alpha: 0.18),
-                          WebAppVisuals.primary.withValues(alpha: 0.05),
-                        ],
-                        begin: Alignment.topLeft,
-                        end: Alignment.bottomRight,
+          child: LayoutBuilder(
+            builder: (_, constraints) {
+              final hasBoundedHeight = constraints.hasBoundedHeight;
+              final bannerHeight = hasBoundedHeight
+                  ? (constraints.maxHeight * 0.49).clamp(136.0, 178.0)
+                  : 156.0;
+
+              final detailsSection = Padding(
+                padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+                child: Column(
+                  mainAxisSize:
+                      hasBoundedHeight ? MainAxisSize.max : MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (hasBoundedHeight)
+                      titleWidget
+                    else
+                      ConstrainedBox(
+                        constraints: BoxConstraints(minHeight: 44 * textScale),
+                        child: titleWidget,
                       ),
-                      borderRadius: BorderRadius.circular(12),
+                    if (hasBoundedHeight)
+                      const Spacer()
+                    else
+                      const SizedBox(height: 12),
+                    countryRow,
+                    const SizedBox(height: 5),
+                    deadlineRow,
+                  ],
+                ),
+              );
+
+              return Column(
+                mainAxisSize:
+                    hasBoundedHeight ? MainAxisSize.max : MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  ClipRRect(
+                    borderRadius: const BorderRadius.vertical(
+                      top: Radius.circular(19),
                     ),
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(12),
-                      child: scholarship.imageUrl.trim().isEmpty
-                          ? const Icon(
-                              Icons.school_rounded,
-                              color: WebAppVisuals.primary,
-                              size: 22,
-                            )
-                          : Image.network(
-                              scholarship.imageUrl.trim(),
+                    child: SizedBox(
+                      height: bannerHeight,
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          if (imageUrl.isEmpty)
+                            const _ScholarshipBannerFallback()
+                          else
+                            Image.network(
+                              imageUrl,
                               fit: BoxFit.cover,
-                              errorBuilder: (_, __, ___) => const Icon(
-                                Icons.school_rounded,
-                                color: WebAppVisuals.primary,
-                                size: 22,
+                              errorBuilder: (_, __, ___) =>
+                                  const _ScholarshipBannerFallback(),
+                            ),
+                          if (imageUrl.isNotEmpty)
+                            Positioned(
+                              top: 0,
+                              left: 0,
+                              right: 0,
+                              height: 56,
+                              child: IgnorePointer(
+                                child: DecoratedBox(
+                                  decoration: BoxDecoration(
+                                    gradient: LinearGradient(
+                                      begin: Alignment.topCenter,
+                                      end: Alignment.bottomCenter,
+                                      colors: [
+                                        Colors.black.withValues(alpha: 0.24),
+                                        Colors.transparent,
+                                      ],
+                                    ),
+                                  ),
+                                ),
                               ),
                             ),
+                          Positioned(
+                            top: 12,
+                            left: 12,
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 168),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 5,
+                                ),
+                                decoration: BoxDecoration(
+                                  gradient: WebAppVisuals.primaryGradient,
+                                  borderRadius: BorderRadius.circular(999),
+                                  boxShadow: WebAppVisuals.innerSoft,
+                                ),
+                                child: Text(
+                                  badgeText,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                    color: Colors.white,
+                                    letterSpacing: 0.3,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                          if (onToggleSave != null)
+                            Positioned(
+                              top: 10,
+                              right: 10,
+                              child: Container(
+                                decoration: BoxDecoration(
+                                  color: Colors.white.withValues(alpha: 0.94),
+                                  shape: BoxShape.circle,
+                                  boxShadow: WebAppVisuals.innerSoft,
+                                ),
+                                child: IconButton(
+                                  tooltip: isSaved
+                                      ? 'Remove bookmark'
+                                      : 'Save scholarship',
+                                  visualDensity: VisualDensity.compact,
+                                  icon: Icon(
+                                    isSaved
+                                        ? Icons.bookmark
+                                        : Icons.bookmark_border,
+                                    size: 18,
+                                    color: isSaved
+                                        ? WebAppVisuals.accentAmber
+                                        : WebAppVisuals.textSecondary,
+                                  ),
+                                  onPressed: onToggleSave,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
                     ),
                   ),
-                  const Spacer(),
-                  if (onToggleSave != null)
-                    Container(
-                      decoration: const BoxDecoration(
-                        color: WebAppVisuals.background,
-                        shape: BoxShape.circle,
-                      ),
-                      child: IconButton(
-                        tooltip:
-                            isSaved ? 'Remove bookmark' : 'Save scholarship',
-                        visualDensity: VisualDensity.compact,
-                        icon: Icon(
-                          isSaved ? Icons.bookmark : Icons.bookmark_border,
-                          size: 18,
-                          color: isSaved
-                              ? WebAppVisuals.accentAmber
-                              : WebAppVisuals.textSecondary,
-                        ),
-                        onPressed: onToggleSave,
-                      ),
-                    ),
+                  if (hasBoundedHeight)
+                    Expanded(child: detailsSection)
+                  else
+                    detailsSection,
                 ],
-              ),
-              const SizedBox(height: 12),
-              Text(
-                scholarship.title.isEmpty
-                    ? 'Untitled scholarship'
-                    : scholarship.title,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  fontSize: 14.5,
-                  fontWeight: FontWeight.w700,
-                  color: WebAppVisuals.textPrimary,
-                  height: 1.3,
-                  letterSpacing: -0.1,
-                ),
-              ),
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  const Icon(
-                    Icons.place_outlined,
-                    size: 13,
-                    color: WebAppVisuals.textMuted,
-                  ),
-                  const SizedBox(width: 4),
-                  Expanded(
-                    child: Text(
-                      scholarship.country.isEmpty
-                          ? 'Global'
-                          : scholarship.country,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 12,
-                        color: WebAppVisuals.textSecondary,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 3),
-              Row(
-                children: [
-                  const Icon(
-                    Icons.event_outlined,
-                    size: 13,
-                    color: WebAppVisuals.textMuted,
-                  ),
-                  const SizedBox(width: 4),
-                  Expanded(
-                    child: Text(
-                      scholarship.deadline.isEmpty
-                          ? 'Rolling deadline'
-                          : 'Deadline: ${scholarship.deadline}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 12,
-                        color: WebAppVisuals.textMuted,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ],
+              );
+            },
           ),
         ),
       ),
     );
   }
+}
+
+class _ScholarshipBannerFallback extends StatelessWidget {
+  const _ScholarshipBannerFallback();
+
+  @override
+  Widget build(BuildContext context) => DecoratedBox(
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            colors: [
+              WebAppVisuals.primary.withValues(alpha: 0.16),
+              WebAppVisuals.primarySoft,
+            ],
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+          ),
+        ),
+        child: const Center(
+          child: Icon(
+            Icons.school_rounded,
+            color: WebAppVisuals.primary,
+            size: 44,
+          ),
+        ),
+      );
 }
 
 class _WebCommunitySection extends StatefulWidget {

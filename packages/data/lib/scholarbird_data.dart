@@ -1,7 +1,9 @@
 /// Data models, remote datasources, platform adapters, and repositories for ScholarBird.
 library scholarbird_data;
 
+export 'cache/local_chat_history_store.dart';
 export 'cache/scholarship_local_cache.dart';
+export 'data/bundled_faculty_references.dart';
 export 'datasources/functions_transport.dart';
 export 'datasources/linux_rest_backend.dart';
 export 'mappers/firestore_mappers.dart';

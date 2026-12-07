@@ -48,9 +48,11 @@ class FirestoreMappers {
   static Scholarship scholarshipFromMap(String id, Map<String, dynamic> data) {
     final rawCgpa = data['minCgpa'] ?? data['minCGPA'];
     final rawBacklogs = data['maxBacklogs'];
+    final resolvedBanner = _resolveScholarshipBannerUrl(data);
     return Scholarship(
       id: id,
       title: (data['title'] ?? '').toString(),
+      university: (data['university'] ?? data['institution'] ?? '').toString(),
       country: (data['country'] ?? '').toString(),
       degree: (data['degree'] ?? data['level'] ?? '').toString(),
       funding: (data['funding'] ?? data['fundingType'] ?? '').toString(),
@@ -66,7 +68,7 @@ class FirestoreMappers {
       eligibility: stringList(data['eligibility']),
       benefits: stringList(data['benefits']),
       documents: stringList(data['documents']),
-      imageUrl: (data['imageUrl'] ?? data['image'] ?? '').toString(),
+      imageUrl: resolvedBanner,
       officialUrl: (data['officialUrl'] ??
               data['link'] ??
               data['sourceUrl'] ??
@@ -79,15 +81,25 @@ class FirestoreMappers {
     );
   }
 
-  static String _resolveProfilePhotoUrl(Map<String, dynamic> data) {
-    final candidates = [
-      data['profileImage'],
-      data['photoUrl'],
-      data['photoURL'],
-      data['profileImageUrl'],
-      data['avatarUrl'],
-    ];
-    for (final raw in candidates) {
+  static String _resolveScholarshipBannerUrl(Map<String, dynamic> data) =>
+      _resolveBucketPhotoUrl(
+        data,
+        keys: const <String>[
+          'imageUrl',
+          'image',
+          'bannerUrl',
+          'universityImage',
+        ],
+        bucket: SupabaseConfig.scholarshipBannersBucket,
+      );
+
+  static String _resolveBucketPhotoUrl(
+    Map<String, dynamic> data, {
+    required List<String> keys,
+    required String bucket,
+  }) {
+    for (final key in keys) {
+      final raw = data[key];
       if (raw == null) continue;
       final value = raw.toString().trim();
       if (value.isEmpty || value == 'null') continue;
@@ -97,16 +109,46 @@ class FirestoreMappers {
         return value;
       }
       var path = value.replaceFirst(RegExp(r'^/+'), '');
-      const bucketPrefix = '${SupabaseConfig.profileImagesBucket}/';
+      final bucketPrefix = '$bucket/';
       if (path.startsWith(bucketPrefix)) {
         path = path.substring(bucketPrefix.length);
       }
       if (path.isNotEmpty) {
-        return '${SupabaseConfig.url}/storage/v1/object/public/${SupabaseConfig.profileImagesBucket}/$path';
+        return '${SupabaseConfig.url}/storage/v1/object/public/$bucket/$path';
       }
     }
     return '';
   }
+
+  static String _resolveProfilePhotoUrl(Map<String, dynamic> data) =>
+      _resolveBucketPhotoUrl(
+        data,
+        keys: const <String>[
+          'profileImage',
+          'photoUrl',
+          'photoURL',
+          'profileImageUrl',
+          'avatarUrl',
+        ],
+        bucket: SupabaseConfig.profileImagesBucket,
+      );
+
+  /// Resolves a mentor portrait URL across legacy/new Firestore keys and
+  /// Supabase `mentor-images` storage paths.
+  static String resolveMentorPhotoUrl(Map<String, dynamic> data) =>
+      _resolveBucketPhotoUrl(
+        data,
+        keys: const <String>[
+          'profilePhoto',
+          'photoUrl',
+          'photoURL',
+          'profileImage',
+          'profileImageUrl',
+          'avatarUrl',
+          'image',
+        ],
+        bucket: SupabaseConfig.mentorImagesBucket,
+      );
 
   static UserProfile userProfileFromMap(String uid, Map<String, dynamic> data) {
     return UserProfile(
@@ -172,6 +214,8 @@ class FirestoreMappers {
       scholarshipTitle:
           (data['scholarshipTitle'] ?? data['title'] ?? '').toString(),
       country: (data['country'] ?? '').toString(),
+      degree: (data['degree'] ?? '').toString(),
+      imageUrl: (data['imageUrl'] ?? data['image'] ?? '').toString(),
       applicantName:
           (data['applicantName'] ?? data['userName'] ?? '').toString(),
       applicantEmail:

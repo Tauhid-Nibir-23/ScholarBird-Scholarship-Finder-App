@@ -9,6 +9,7 @@ class Scholarship {
     required this.funding,
     required this.deadline,
     required this.description,
+    this.university = '',
     this.field = '',
     this.amount = '',
     this.minCgpa,
@@ -33,6 +34,7 @@ class Scholarship {
   final String funding;
   final String deadline;
   final String description;
+  final String university;
   final String field;
   final String amount;
   final double? minCgpa;
@@ -52,6 +54,7 @@ class Scholarship {
   /// Compact payload used when prompting AI recommendations.
   Map<String, dynamic> toAiPromptMap() => <String, dynamic>{
         'title': title,
+        'university': university,
         'country': country,
         'degree': degree,
         'field': field,
@@ -66,6 +69,7 @@ class Scholarship {
   Map<String, dynamic> toJson() => <String, dynamic>{
         'id': id,
         'title': title,
+        'university': university,
         'country': country,
         'degree': degree,
         'funding': funding,
@@ -103,6 +107,7 @@ class Scholarship {
     return Scholarship(
       id: (json['id'] ?? '').toString(),
       title: (json['title'] ?? '').toString(),
+      university: (json['university'] ?? '').toString(),
       country: (json['country'] ?? '').toString(),
       degree: (json['degree'] ?? '').toString(),
       funding: (json['funding'] ?? '').toString(),

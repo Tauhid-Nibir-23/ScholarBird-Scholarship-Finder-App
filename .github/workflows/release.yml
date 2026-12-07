@@ -37,6 +37,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.44.2'
@@ -48,6 +51,8 @@ jobs:
       - run: flutter test
       - run: node --check backend/firebase/functions/index.js
       - run: node --test backend/firebase/functions/security.test.js
+      - run: node --test backend/cloudflare/gemini-proxy-worker/security.test.js
+      - run: python scripts/secret_scan.py --fail-on-worktree
 
   release-web:
     needs: verify-before-release

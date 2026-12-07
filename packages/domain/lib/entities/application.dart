@@ -63,6 +63,8 @@ class ScholarshipApplication {
     required this.scholarshipId,
     required this.scholarshipTitle,
     this.country = '',
+    this.degree = '',
+    this.imageUrl = '',
     this.applicantName = '',
     this.applicantEmail = '',
     this.status = ApplicationStatus.pending,
@@ -81,6 +83,8 @@ class ScholarshipApplication {
   final String scholarshipId;
   final String scholarshipTitle;
   final String country;
+  final String degree;
+  final String imageUrl;
   final String applicantName;
   final String applicantEmail;
   final ApplicationStatus status;

@@ -1,5 +1,6 @@
 import 'package:scholarbird_core/scholarbird_core.dart';
 
+import 'cache/local_chat_history_store.dart';
 import 'datasources/functions_transport.dart';
 import 'datasources/linux_rest_backend.dart';
 import 'repositories/cloud_ai_repository.dart';
@@ -35,10 +36,11 @@ class ScholarBirdDependenciesFactory {
       region: config.functionsRegion,
       idTokenProvider: linuxAdapter != null ? linuxAdapter.getIdToken : null,
     );
+    final authRepository = FirebaseAuthRepository(linuxAdapter: linuxAdapter);
 
     return ScholarBirdDependencies(
       config: config,
-      authRepository: FirebaseAuthRepository(linuxAdapter: linuxAdapter),
+      authRepository: authRepository,
       userRepository: FirebaseUserRepository(
         functionsGateway: functionsGateway,
         linuxAdapter: linuxAdapter,
@@ -51,7 +53,13 @@ class ScholarBirdDependenciesFactory {
           FirebaseSubscriptionRepository(functionsGateway: functionsGateway),
       communityRepository: FirebaseCommunityRepository(),
       mentorRepository: FirebaseMentorRepository(),
-      aiRepository: CloudAiRepository(functionsGateway: functionsGateway),
+      aiRepository: CloudAiRepository(
+        functionsGateway: functionsGateway,
+        geminiProxyUrl: config.geminiProxyUrl,
+        geminiModel: config.geminiModel,
+        idTokenProvider: ({bool forceRefresh = false}) =>
+            authRepository.getIdToken(forceRefresh: forceRefresh),
+      ),
       moderationRepository:
           FirebaseModerationRepository(functionsGateway: functionsGateway),
       knowledgeRepository: FirebaseKnowledgeRepository(),
@@ -67,6 +75,7 @@ class ScholarBirdDependenciesFactory {
         functionsGateway: functionsGateway,
       ),
       activityLogRepository: FirebaseAdminActivityLogRepository(),
+      chatHistoryStore: LocalChatHistoryStore(),
     );
   }
 }

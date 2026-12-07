@@ -64,7 +64,7 @@ CONTENT_SECRET_RULES: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     (
         "SSLCOMMERZ_SECRET_ASSIGNMENT",
         re.compile(
-            r"SSLCOMMERZ_STORE_PASSWORD\s*[:=]\s*['\"]?[A-Za-z0-9!@#$%^&*_-]{6,}"
+            r"SSLCOMMERZ_STORE_PASSWORD\s*[:=]\s*(?!defineSecret\(|process\.env\.)['\"]?[A-Za-z0-9!@#$%^&*_-]{6,}"
         ),
     ),
     (
@@ -166,8 +166,14 @@ def scan_tracked_worktree(repo_root: Path) -> List[Finding]:
     tracked = _git_tracked_files(repo_root)
     for rel in tracked:
         norm = rel.replace("\\", "/")
-        if norm == "scripts/secret_scan.py" or norm.startswith("backend/tests/"):
-            # Do not flag regex definitions inside the scanner or its test vectors.
+        if (
+            norm in {
+                "scripts/secret_scan.py",
+                "backend/firebase/functions/security.test.js",
+            }
+            or norm.startswith("backend/tests/")
+        ):
+            # Do not flag regex definitions inside the scanner or synthetic test vectors.
             continue
 
         file_rule = _matches_sensitive_filename(norm)

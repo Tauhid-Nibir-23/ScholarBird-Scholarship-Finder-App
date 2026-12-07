@@ -122,10 +122,17 @@ void main() {
   });
 
   group('Client secrets, Gemini release guard, and storage security', () {
-    test('GeminiService blocks direct dev API keys in release builds', () {
+    test(
+        'GeminiService and CloudAiRepository block direct dev API keys in release builds',
+        () {
       final geminiClient =
           File('lib/ai_hub/services/gemini_service.dart').readAsStringSync();
       expect(geminiClient, contains('if (kReleaseMode) return null;'));
+
+      final cloudAiRepo =
+          File('packages/data/lib/repositories/cloud_ai_repository.dart')
+              .readAsStringSync();
+      expect(cloudAiRepo, contains('if (kReleaseMode) return null;'));
     });
 
     test('Supabase upload services do not log key prefixes and cap file sizes',
@@ -214,6 +221,50 @@ void main() {
           File('backend/firebase/functions/.env.example').readAsStringSync();
       expect(fnEnvExample, contains('ALLOW_DEMO_UPGRADES=false'));
       expect(fnEnvExample, contains('SSLCOMMERZ_IS_SANDBOX=true'));
+    });
+
+    test(
+        'cloudflare gemini proxy verifies Firebase RS256 certs, checks Firestore REST entitlement fail-closed, and contains no private keys or AIza secrets',
+        () {
+      final worker = File('backend/cloudflare/gemini-proxy-worker/src/index.js')
+          .readAsStringSync();
+      expect(
+        worker,
+        contains(
+          'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com',
+        ),
+      );
+      expect(worker, contains('RSASSA-PKCS1-v1_5'));
+      expect(worker, contains('https://securetoken.google.com/'));
+      expect(worker, contains('https://firestore.googleapis.com/v1'));
+      expect(worker, isNot(contains('private_key')));
+      expect(
+        RegExp(r'AIza[0-9A-Za-z\-_]{20,}').hasMatch(worker),
+        isFalse,
+      );
+
+      final wrangler =
+          File('backend/cloudflare/gemini-proxy-worker/wrangler.toml')
+              .readAsStringSync();
+      expect(wrangler, contains('REQUIRE_PRO_ENTITLEMENT = "true"'));
+      expect(wrangler, contains('ALLOW_LOCALHOST_ORIGINS = "false"'));
+      expect(wrangler, contains('[env.staging]'));
+      expect(wrangler, contains('name = "scholarbird-gemini-proxy-staging"'));
+      expect(wrangler, isNot(contains('ALLOWED_ORIGINS = "*"')));
+      expect(
+        RegExp(r'AIza[0-9A-Za-z\-_]{20,}').hasMatch(wrangler),
+        isFalse,
+      );
+
+      final aiRepo = File(
+        'packages/data/lib/repositories/cloud_ai_repository.dart',
+      ).readAsStringSync();
+      expect(aiRepo, contains('Authorization'));
+      expect(aiRepo, contains('GEMINI_PROXY_URL is missing'));
+      expect(
+        RegExp(r'AIza[0-9A-Za-z\-_]{20,}').hasMatch(aiRepo),
+        isFalse,
+      );
     });
   });
 }

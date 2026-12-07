@@ -2606,7 +2606,7 @@ exports.cancelSubscription = onCall(async (request) => {
 // (`GEMINI_API_KEY`) with local environment fallback during emulator tests.
 // =============================================================================
 
-const GEMINI_MODELS = ['gemini-3.5-flash', 'gemini-3.5-flash-lite'];
+const GEMINI_MODELS = ['gemini-3.8-flash', 'gemini-3.8-flash-lite', 'gemini-3.5-flash'];
 const MAX_AI_PROMPT_CHARS = 32000;
 const AI_RATE_LIMIT_MAX_PER_MIN = 20;
 const ALLOWED_AI_RESPONSE_MIME_TYPES = new Set(['', 'text/plain', 'application/json']);
@@ -2737,13 +2737,39 @@ exports.aiGenerate = onCall(
       );
     }
 
+    const imageBase64 = typeof request.data?.imageBase64 === 'string'
+      ? request.data.imageBase64.trim()
+      : '';
+    const imageMimeType = String(request.data?.imageMimeType || 'image/jpeg')
+      .trim()
+      .toLowerCase();
+    const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+    if (imageBase64) {
+      if (imageBase64.length > 5500000) {
+        throw new HttpsError('invalid-argument', 'Notice image exceeds 4 MB limit.');
+      }
+      if (!ALLOWED_IMAGE_MIMES.has(imageMimeType)) {
+        throw new HttpsError('invalid-argument', `Unsupported imageMimeType '${imageMimeType}'.`);
+      }
+    }
+
     await assertAiEntitlementAndRateLimit(request.auth.uid);
+
+    const parts = [{ text: prompt }];
+    if (imageBase64) {
+      parts.push({
+        inlineData: {
+          mimeType: imageMimeType,
+          data: imageBase64,
+        },
+      });
+    }
 
     const body = {
       contents: [
         {
           role: 'user',
-          parts: [{ text: prompt }],
+          parts,
         },
       ],
       ...(responseMimeType

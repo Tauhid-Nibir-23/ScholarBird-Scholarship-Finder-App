@@ -19,6 +19,7 @@ dependencies:
   scholarbird_domain: any
   scholarbird_presentation: any
   supabase_flutter: 2.5.6
+  url_launcher: ^6.3.0
   web: ^1.1.1
 
 dev_dependencies:
@@ -32,3 +33,4 @@ flutter:
     - assets/images/Logo_ScholarBird.png
     - assets/images/bird_ai.png
     - assets/images/bird_ai.webp
+    - assets/images/gofly_sponsor.jpg

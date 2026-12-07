@@ -54,9 +54,6 @@ class _MobileShellScreenState extends State<MobileShellScreen> {
           ),
     ];
 
-    final isBottomTab = _index <= 4;
-    final navBarIndex = isBottomTab ? _index : 0;
-
     return Scaffold(
       backgroundColor: ScholarBirdColors.background,
       appBar: AppBar(
@@ -126,43 +123,9 @@ class _MobileShellScreenState extends State<MobileShellScreen> {
         index: _index,
         builders: builders,
       ),
-      bottomNavigationBar: Container(
-        decoration: const BoxDecoration(
-          border: Border(top: BorderSide(color: ScholarBirdColors.border)),
-        ),
-        child: NavigationBar(
-          selectedIndex: navBarIndex,
-          indicatorColor:
-              isBottomTab ? ScholarBirdColors.primarySoft : Colors.transparent,
-          onDestinationSelected: (idx) => setState(() => _index = idx),
-          destinations: const [
-            NavigationDestination(
-              icon: Icon(Icons.home_outlined),
-              selectedIcon: Icon(Icons.home_rounded),
-              label: 'Home',
-            ),
-            NavigationDestination(
-              icon: Icon(Icons.school_outlined),
-              selectedIcon: Icon(Icons.school_rounded),
-              label: 'Discover',
-            ),
-            NavigationDestination(
-              icon: Icon(Icons.assignment_outlined),
-              selectedIcon: Icon(Icons.assignment_rounded),
-              label: 'Applied',
-            ),
-            NavigationDestination(
-              icon: Icon(Icons.forum_outlined),
-              selectedIcon: Icon(Icons.forum_rounded),
-              label: 'Community',
-            ),
-            NavigationDestination(
-              icon: Icon(Icons.auto_awesome_outlined),
-              selectedIcon: Icon(Icons.auto_awesome_rounded),
-              label: 'AI',
-            ),
-          ],
-        ),
+      bottomNavigationBar: ScholarBirdStudentBottomNavBar(
+        currentSectionIndex: _index,
+        onSelectSection: (idx) => setState(() => _index = idx),
       ),
     );
   }

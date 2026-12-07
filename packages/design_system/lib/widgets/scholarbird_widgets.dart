@@ -598,6 +598,66 @@ class ScholarBirdNavDestination {
   final String? shortcutHint;
 }
 
+/// Shared 5-tab bottom navigation bar (`Home`, `Discover`, `AI`, `Community`,
+/// `Profile`) used consistently across Mobile and compact Web shells.
+class ScholarBirdStudentBottomNavBar extends StatelessWidget {
+  const ScholarBirdStudentBottomNavBar({
+    super.key,
+    required this.currentSectionIndex,
+    required this.onSelectSection,
+  });
+
+  /// Maps bottom bar slots `[0..4]` to shell section indices `[0..6]`.
+  static const List<int> sectionIndices = <int>[0, 1, 4, 3, 6];
+
+  final int currentSectionIndex;
+  final ValueChanged<int> onSelectSection;
+
+  @override
+  Widget build(BuildContext context) {
+    final navBarPos = sectionIndices.indexOf(currentSectionIndex);
+    final isBottomTab = navBarPos != -1;
+    return Container(
+      decoration: const BoxDecoration(
+        border: Border(top: BorderSide(color: ScholarBirdColors.border)),
+      ),
+      child: NavigationBar(
+        selectedIndex: isBottomTab ? navBarPos : 0,
+        indicatorColor:
+            isBottomTab ? ScholarBirdColors.primarySoft : Colors.transparent,
+        onDestinationSelected: (idx) => onSelectSection(sectionIndices[idx]),
+        destinations: const <NavigationDestination>[
+          NavigationDestination(
+            icon: Icon(Icons.home_outlined),
+            selectedIcon: Icon(Icons.home_rounded),
+            label: 'Home',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.school_outlined),
+            selectedIcon: Icon(Icons.school_rounded),
+            label: 'Discover',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.auto_awesome_outlined),
+            selectedIcon: Icon(Icons.auto_awesome_rounded),
+            label: 'AI',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.forum_outlined),
+            selectedIcon: Icon(Icons.forum_rounded),
+            label: 'Community',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.person_outline),
+            selectedIcon: Icon(Icons.person_rounded),
+            label: 'Profile',
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 /// Clean Blue & White responsive navigation shell shared by mobile, web, and
 /// desktop entry apps. Supports collapsible sidebar and keyboard focus.
 class ScholarBirdAdaptiveShell extends StatefulWidget {

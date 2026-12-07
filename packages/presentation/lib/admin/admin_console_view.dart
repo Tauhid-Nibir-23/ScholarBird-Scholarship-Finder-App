@@ -1,9 +1,12 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:scholarbird_core/scholarbird_core.dart';
 import 'package:scholarbird_design_system/scholarbird_design_system.dart';
 import 'package:scholarbird_domain/scholarbird_domain.dart';
+
+import 'web_scholarship_manager.dart';
 
 class AdminConsoleView extends StatefulWidget {
   const AdminConsoleView({
@@ -302,6 +305,9 @@ class _AdminScholarshipsTab extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final deps = ScholarBirdScope.of(context);
+    if (kIsWeb || deps.config.target == AppPlatformTarget.web) {
+      return const WebScholarshipsManagementTab(isModeratorMode: false);
+    }
     final isWide = ScholarBirdBreakpoints.isWide(context);
     return Scaffold(
       backgroundColor: ScholarBirdColors.background,
@@ -2091,6 +2097,8 @@ class _MentorFormDialogState extends State<_MentorFormDialog> {
   );
   late final _emailCtrl =
       TextEditingController(text: widget.existing?.email ?? '');
+  late final _photoCtrl =
+      TextEditingController(text: widget.existing?.profilePhoto ?? '');
   late final _bioCtrl = TextEditingController(text: widget.existing?.bio ?? '');
 
   @override
@@ -2101,6 +2109,7 @@ class _MentorFormDialogState extends State<_MentorFormDialog> {
     _roleCtrl.dispose();
     _priceCtrl.dispose();
     _emailCtrl.dispose();
+    _photoCtrl.dispose();
     _bioCtrl.dispose();
     super.dispose();
   }
@@ -2108,12 +2117,14 @@ class _MentorFormDialogState extends State<_MentorFormDialog> {
   Future<void> _save() async {
     final name = _nameCtrl.text.trim();
     if (name.isEmpty) return;
+    final photoUrl = _photoCtrl.text.trim();
     final payload = <String, dynamic>{
       'name': name,
       'country': _countryCtrl.text.trim(),
       'university': _uniCtrl.text.trim(),
       'designation': _roleCtrl.text.trim(),
       'email': _emailCtrl.text.trim(),
+      if (photoUrl.isNotEmpty) 'profilePhoto': photoUrl,
       'hourlyPrice': double.tryParse(_priceCtrl.text.trim()) ?? 0.0,
       'currency': widget.existing?.currency ?? 'BDT',
       'bio': _bioCtrl.text.trim(),
@@ -2158,6 +2169,11 @@ class _MentorFormDialogState extends State<_MentorFormDialog> {
         TextField(
           controller: _emailCtrl,
           decoration: const InputDecoration(labelText: 'Contact Email'),
+        ),
+        const SizedBox(height: 8),
+        TextField(
+          controller: _photoCtrl,
+          decoration: const InputDecoration(labelText: 'Photo URL'),
         ),
         const SizedBox(height: 8),
         TextField(
