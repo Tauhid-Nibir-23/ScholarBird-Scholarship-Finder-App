@@ -354,7 +354,8 @@ class FirebaseScholarshipRepository
   }
 }
 
-class FirebaseApplicationRepository implements ApplicationRepository {
+class FirebaseApplicationRepository
+    implements ApplicationRepository, ModeratorApplicationReviewRepository {
   FirebaseApplicationRepository({
     required FunctionsGateway functionsGateway,
     FirebaseFirestore? firestore,
@@ -388,10 +389,21 @@ class FirebaseApplicationRepository implements ApplicationRepository {
   Stream<List<ScholarshipApplication>> watchAllApplications() {
     return _db
         .collectionGroup(kCollectionApplications)
-        .limit(200)
+        .limit(400)
         .snapshots()
         .map((snap) {
-      final list = snap.docs
+      // Applications exist in both `/applications/{id}` and mirrored
+      // `/users/{uid}/applications/{id}`. Deduplicate by document ID while
+      // preferring the top-level canonical review document when both exist.
+      final byId = <String, QueryDocumentSnapshot<Map<String, dynamic>>>{};
+      for (final doc in snap.docs) {
+        final isTopLevel = doc.reference.parent.parent == null;
+        final existing = byId[doc.id];
+        if (existing == null || isTopLevel) {
+          byId[doc.id] = doc;
+        }
+      }
+      final list = byId.values
           .map((d) => FirestoreMappers.applicationFromMap(d.id, d.data()))
           .toList()
         ..sort((a, b) => (b.appliedAt ?? DateTime(1970))
@@ -449,11 +461,11 @@ class FirebaseApplicationRepository implements ApplicationRepository {
       payload,
       SetOptions(merge: true),
     );
-    batch.set(
-      _db.collection(kCollectionApplications).doc(applicationId),
-      payload,
-      SetOptions(merge: true),
-    );
+    final rootRef = _db.collection(kCollectionApplications).doc(applicationId);
+    final rootSnap = await rootRef.get();
+    if (rootSnap.exists) {
+      batch.set(rootRef, payload, SetOptions(merge: true));
+    }
     await batch.commit();
   }
 
@@ -464,12 +476,51 @@ class FirebaseApplicationRepository implements ApplicationRepository {
     String? notes,
     String? applicantMessage,
   }) async {
+    return submitModeratorReview(
+      applicationId: applicationId,
+      status: status,
+      notes: notes,
+      applicantMessage: applicantMessage,
+    );
+  }
+
+  @override
+  Stream<List<ScholarshipApplication>> watchModeratorReviewQueue() {
+    return _db
+        .collection(kCollectionApplications)
+        .limit(250)
+        .snapshots()
+        .map((snap) {
+      final list = snap.docs
+          .map((d) => FirestoreMappers.applicationFromMap(d.id, d.data()))
+          .toList()
+        ..sort((a, b) => (b.appliedAt ?? DateTime(1970))
+            .compareTo(a.appliedAt ?? DateTime(1970)));
+      return list;
+    });
+  }
+
+  @override
+  Future<bool> submitModeratorReview({
+    required String applicationId,
+    required String status,
+    String? notes,
+    String? moderationNote,
+    bool escalatedToAdmin = false,
+    String? escalationNote,
+    String? applicantMessage,
+  }) async {
     final res = await _functionsGateway.call(
       'verifyApplication',
       parameters: {
         'applicationId': applicationId,
         'status': status,
         if (notes != null && notes.isNotEmpty) 'notes': notes,
+        if (moderationNote != null && moderationNote.isNotEmpty)
+          'moderationNote': moderationNote,
+        if (escalatedToAdmin) 'escalatedToAdmin': true,
+        if (escalationNote != null && escalationNote.isNotEmpty)
+          'escalationNote': escalationNote,
         if (applicantMessage != null && applicantMessage.isNotEmpty)
           'applicantMessage': applicantMessage,
       },

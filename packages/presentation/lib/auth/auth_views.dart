@@ -578,8 +578,9 @@ class _SignUpViewState extends State<SignUpView> {
 }
 
 /// Shared role-routing auth gate for Mobile, Web, and Desktop entry apps.
-/// Rejects suspended or banned restored sessions automatically.
-class RoleAuthGate extends StatelessWidget {
+/// Rejects suspended or banned restored sessions automatically and surfaces
+/// explicit errors if profile authorization fails.
+class RoleAuthGate extends StatefulWidget {
   const RoleAuthGate({
     super.key,
     required this.studentHomeBuilder,
@@ -590,6 +591,32 @@ class RoleAuthGate extends StatelessWidget {
   final WidgetBuilder studentHomeBuilder;
   final RoleAuthenticatedCallback onAuthenticated;
   final ValueChanged<BuildContext> onSignedOut;
+
+  @override
+  State<RoleAuthGate> createState() => _RoleAuthGateState();
+}
+
+class _RoleAuthGateState extends State<RoleAuthGate> {
+  String? _cachedUid;
+  Future<UserProfile?>? _profileFuture;
+
+  Future<UserProfile?> _profileFutureFor(
+    ScholarBirdDependencies deps,
+    String uid,
+  ) {
+    if (_cachedUid != uid || _profileFuture == null) {
+      _cachedUid = uid;
+      _profileFuture = deps.userRepository.fetchProfile(uid);
+    }
+    return _profileFuture!;
+  }
+
+  void _retryProfile(ScholarBirdDependencies deps, String uid) {
+    setState(() {
+      _cachedUid = uid;
+      _profileFuture = deps.userRepository.fetchProfile(uid);
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -611,34 +638,76 @@ class RoleAuthGate extends StatelessWidget {
             ),
           );
         }
+        if (authSnap.hasError) {
+          return Scaffold(
+            backgroundColor: ScholarBirdColors.background,
+            body: ScholarBirdStateView.error(
+              title: 'Authentication Error',
+              message: '${authSnap.error}',
+              actionLabel: 'Back to Login',
+              onAction: () => widget.onSignedOut(context),
+            ),
+          );
+        }
         final user = authSnap.data;
         if (user == null) {
-          return LoginView(onAuthenticated: onAuthenticated);
+          _cachedUid = null;
+          _profileFuture = null;
+          return LoginView(onAuthenticated: widget.onAuthenticated);
         }
 
         return FutureBuilder<UserProfile?>(
-          future: deps.userRepository.fetchProfile(user.uid),
+          future: _profileFutureFor(deps, user.uid),
           builder: (ctx, profileSnap) {
             if (profileSnap.connectionState != ConnectionState.done) {
               return const Scaffold(
                 body: Center(child: CircularProgressIndicator()),
               );
             }
+            if (profileSnap.hasError) {
+              return Scaffold(
+                backgroundColor: ScholarBirdColors.background,
+                body: Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      ScholarBirdStateView.error(
+                        title: 'Unable to Verify Role',
+                        message:
+                            'Could not load your account authorization (${profileSnap.error}).',
+                        actionLabel: 'Retry',
+                        onAction: () => _retryProfile(deps, user.uid),
+                      ),
+                      TextButton.icon(
+                        onPressed: () async {
+                          await deps.authRepository.signOut();
+                          if (ctx.mounted) widget.onSignedOut(ctx);
+                        },
+                        icon: const Icon(Icons.logout_rounded, size: 18),
+                        label: const Text('Sign Out'),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }
             final profile = profileSnap.data;
             if (profile != null && (profile.suspended || profile.isBanned)) {
               deps.authRepository.signOut();
-              return LoginView(onAuthenticated: onAuthenticated);
+              return LoginView(onAuthenticated: widget.onAuthenticated);
             }
             final role = profile?.role ?? UserRole.student;
             switch (role) {
               case UserRole.admin:
-                return AdminConsoleView(onSignedOut: () => onSignedOut(ctx));
+                return AdminConsoleView(
+                  onSignedOut: () => widget.onSignedOut(ctx),
+                );
               case UserRole.moderator:
                 return ModeratorWorkspaceView(
-                  onSignedOut: () => onSignedOut(ctx),
+                  onSignedOut: () => widget.onSignedOut(ctx),
                 );
               case UserRole.student:
-                return studentHomeBuilder(ctx);
+                return widget.studentHomeBuilder(ctx);
             }
           },
         );

@@ -613,6 +613,154 @@ class _MutableAdminScholarships
       'https://cdn.scholarbird.test/scholarship-banners/$fileName';
 }
 
+class _MutableAdminApplications implements ApplicationRepository {
+  _MutableAdminApplications(List<ScholarshipApplication> initial)
+      : _items = List<ScholarshipApplication>.from(initial);
+
+  final List<ScholarshipApplication> _items;
+  final _ctrl = StreamController<List<ScholarshipApplication>>.broadcast();
+  final List<Map<String, String?>> statusUpdates = [];
+
+  @override
+  Stream<List<ScholarshipApplication>> watchAllApplications() async* {
+    yield List<ScholarshipApplication>.from(_items);
+    yield* _ctrl.stream;
+  }
+
+  @override
+  Stream<List<ScholarshipApplication>> watchUserApplications(String uid) =>
+      watchAllApplications()
+          .map((all) => all.where((a) => a.userId == uid).toList());
+
+  @override
+  Future<Map<String, dynamic>> startTracking(String scholarshipId) async =>
+      {'ok': true};
+
+  @override
+  Future<void> updateChecklist(
+      String uid, String applicationId, Map<String, bool> checklist) async {}
+
+  @override
+  Future<void> updateStatus(
+    String uid,
+    String applicationId,
+    String status, {
+    String? adminNotes,
+  }) async {
+    statusUpdates.add({
+      'uid': uid,
+      'applicationId': applicationId,
+      'status': status,
+      'adminNotes': adminNotes,
+    });
+    final idx = _items.indexWhere((a) => a.id == applicationId);
+    if (idx != -1) {
+      final cur = _items[idx];
+      _items[idx] = ScholarshipApplication(
+        id: cur.id,
+        userId: cur.userId,
+        scholarshipId: cur.scholarshipId,
+        scholarshipTitle: cur.scholarshipTitle,
+        country: cur.country,
+        degree: cur.degree,
+        university: cur.university,
+        imageUrl: cur.imageUrl,
+        applicantName: cur.applicantName,
+        applicantEmail: cur.applicantEmail,
+        applicantPhotoUrl: cur.applicantPhotoUrl,
+        status: ApplicationStatus.fromRaw(status),
+        rawStatus: status,
+        appliedAt: cur.appliedAt,
+        currentStep: cur.currentStep,
+        checklist: cur.checklist,
+        adminNotes: adminNotes ?? cur.adminNotes,
+        moderationNote: cur.moderationNote,
+        escalatedToAdmin: cur.escalatedToAdmin,
+        documentCount: cur.documentCount,
+      );
+      _ctrl.add(List<ScholarshipApplication>.from(_items));
+    }
+  }
+
+  @override
+  Future<bool> verifyApplication({
+    required String applicationId,
+    required String status,
+    String? notes,
+    String? applicantMessage,
+  }) async {
+    await updateStatus('', applicationId, status, adminNotes: notes);
+    return true;
+  }
+}
+
+class _MultiUsers implements UserRepository {
+  _MultiUsers(List<UserProfile> initial)
+      : _users = List<UserProfile>.from(initial);
+
+  final List<UserProfile> _users;
+  final _ctrl = StreamController<List<UserProfile>>.broadcast();
+
+  @override
+  Future<UserProfile?> fetchProfile(String uid) async =>
+      _users.where((u) => u.uid == uid).firstOrNull;
+
+  @override
+  Stream<UserProfile?> watchProfile(String uid) =>
+      watchAllUsers().map((all) => all.where((u) => u.uid == uid).firstOrNull);
+
+  @override
+  Stream<List<UserProfile>> watchAllUsers() async* {
+    yield List<UserProfile>.from(_users);
+    yield* _ctrl.stream;
+  }
+
+  @override
+  Future<UserRole> resolveRole(String uid) async =>
+      (await fetchProfile(uid))?.role ?? UserRole.student;
+
+  @override
+  Future<void> setRole(String uid, UserRole role) async {}
+
+  @override
+  Future<void> setSuspended(String uid, bool suspended,
+      {String? reason}) async {}
+
+  @override
+  Future<void> updateProfile(String uid, Map<String, dynamic> fields) async {
+    final idx = _users.indexWhere((u) => u.uid == uid);
+    if (idx != -1) {
+      final cur = _users[idx];
+      _users[idx] = UserProfile(
+        uid: cur.uid,
+        name: cur.name,
+        email: cur.email,
+        phone: cur.phone,
+        country: cur.country,
+        nationality: cur.nationality,
+        degree: cur.degree,
+        cgpa: cur.cgpa,
+        university: cur.university,
+        graduationYear: cur.graduationYear,
+        skills: cur.skills,
+        preferredStudyCountries: cur.preferredStudyCountries,
+        academicBackground: cur.academicBackground,
+        role: cur.role,
+        photoUrl: cur.photoUrl,
+        subscriptionStatus:
+            (fields['subscriptionStatus'] ?? cur.subscriptionStatus).toString(),
+        subscriptionExpiry: fields.containsKey('subscriptionExpiry')
+            ? fields['subscriptionExpiry'] as DateTime?
+            : cur.subscriptionExpiry,
+        freeApplicationsLeft: cur.freeApplicationsLeft,
+        isBanned: cur.isBanned,
+        suspended: cur.suspended,
+      );
+      _ctrl.add(List<UserProfile>.from(_users));
+    }
+  }
+}
+
 class _NoopAi implements AiRepository {
   @override
   Future<String> generateRaw(String prompt) async => 'ok';
@@ -747,6 +895,8 @@ ScholarBirdDependencies _buildDeps({
   UserRepository? users,
   ScholarshipRepository? scholarships,
   ApplicationRepository? applications,
+  CommunityRepository? community,
+  ModerationRepository? moderation,
   MentorRepository? mentors,
   NotificationRepository? notifications,
   UserDocumentRepository? documents,
@@ -777,10 +927,10 @@ ScholarBirdDependencies _buildDeps({
     scholarshipRepository: scholarships ?? _RichScholarships(),
     applicationRepository: applications ?? _NoopApps(),
     subscriptionRepository: subscription ?? _NoopSub(),
-    communityRepository: _NoopCommunity(),
+    communityRepository: community ?? _NoopCommunity(),
     mentorRepository: mentors ?? _NoopMentors(),
     aiRepository: ai ?? _NoopAi(),
-    moderationRepository: _NoopMod(),
+    moderationRepository: moderation ?? _NoopMod(),
     knowledgeRepository: _NoopKnowledge(),
     functionsGateway: _NoopGateway(),
     notificationRepository: notifications,
@@ -2258,12 +2408,33 @@ apply link: study.abgram.in
     expect(repo.createdPayloads.first['isHidden'], isFalse);
 
     // 2. Web Moderator Panel -> includes Scholarships tab and obeys Firestore update allowlist.
+    final modAuth = _StatefulAuth(
+      initialUser: const AuthSessionUser(
+        uid: 'u_mod',
+        email: 'mod@scholarbird.app',
+        displayName: 'Maya Mod',
+        emailVerified: true,
+      ),
+    );
+    final modUsers = _MutableUsers(
+      const UserProfile(
+        uid: 'u_mod',
+        name: 'Maya Mod',
+        email: 'mod@scholarbird.app',
+        role: UserRole.moderator,
+      ),
+    );
     await tester.pumpWidget(
       ScholarshipMediaCaptureScope(
         captureFromCamera: (_) async => null,
         pickFromGallery: (_) async => null,
         child: _wrapWeb(
-          _buildDeps(scholarships: repo, ai: visionAi),
+          _buildDeps(
+            auth: modAuth,
+            users: modUsers,
+            scholarships: repo,
+            ai: visionAi,
+          ),
           ModeratorWorkspaceView(onSignedOut: () {}),
         ),
       ),
@@ -2293,8 +2464,21 @@ apply link: study.abgram.in
     tester.view.physicalSize = const Size(390, 844);
     final mobileDeps = ScholarBirdDependencies(
       config: const AppConfig(target: AppPlatformTarget.mobile),
-      authRepository: _StatefulAuth(),
-      userRepository: _MutableUsers(const UserProfile(uid: 'u_mob', name: 'Mod')),
+      authRepository: _StatefulAuth(
+        initialUser: const AuthSessionUser(
+          uid: 'u_mob',
+          email: 'modmob@scholarbird.app',
+          displayName: 'Mod',
+          emailVerified: true,
+        ),
+      ),
+      userRepository: _MutableUsers(
+        const UserProfile(
+          uid: 'u_mob',
+          name: 'Mod',
+          role: UserRole.moderator,
+        ),
+      ),
       scholarshipRepository: repo,
       applicationRepository: _NoopApps(),
       subscriptionRepository: _NoopSub(),
@@ -2317,4 +2501,555 @@ apply link: study.abgram.in
     await tester.pumpAndSettle();
     expect(find.text('Scholarships'), findsNothing);
   });
+
+  test('ApplicationStatus parses waiting variants & mappers read profileSnapshot',
+      () {
+    expect(ApplicationStatus.fromRaw('waiting'), ApplicationStatus.underReview);
+    expect(
+        ApplicationStatus.fromRaw('waitlisted'), ApplicationStatus.underReview);
+    expect(ApplicationStatus.fromRaw('applied'), ApplicationStatus.submitted);
+    expect(ApplicationStatus.fromRaw('approved'), ApplicationStatus.accepted);
+
+    final mapped = FirestoreMappers.applicationFromMap('u1_sch1', {
+      'userId': 'u1',
+      'scholarshipId': 'sch1',
+      'scholarshipTitle': 'NZ High Commission',
+      'university': 'University of Auckland',
+      'status': 'waiting',
+      'profileSnapshot': {
+        'name': 'Tasnim Rahman',
+        'email': 'tasnim@example.edu',
+        'profileImage': 'u1.jpg',
+      },
+      'documentsSnapshot': {'cv': {}, 'transcript': {}},
+    });
+    expect(mapped.status, ApplicationStatus.underReview);
+    expect(mapped.applicantName, 'Tasnim Rahman');
+    expect(mapped.applicantEmail, 'tasnim@example.edu');
+    expect(mapped.university, 'University of Auckland');
+    expect(mapped.applicantPhotoUrl, contains('/profile-images/u1.jpg'));
+    expect(mapped.documentCount, 2);
+  });
+
+  testWidgets(
+      'Web Admin switches cleanly from Scholarships -> Applications (Applied/Waiting/Approved/Rejected) -> Users (left pic + right basic details) while preserving Mobile UI',
+      (tester) async {
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final scholarshipsRepo = _MutableAdminScholarships(const <Scholarship>[
+      Scholarship(
+        id: 'sch_1',
+        title: 'Romania Gov Grant',
+        university: 'University of Bucharest',
+        country: 'Romania',
+        degree: 'Master',
+        funding: 'Fully Funded',
+        deadline: '2027-04-30',
+        description: 'Fully funded masters.',
+      ),
+    ]);
+
+    final usersRepo = _MultiUsers(const <UserProfile>[
+      UserProfile(
+        uid: 'u_1',
+        name: 'Ayesha Siddika',
+        email: 'ayesha@nsu.edu',
+        phone: '+8801711000001',
+        country: 'Bangladesh',
+        nationality: 'Bangladeshi',
+        university: 'North South University',
+        degree: 'BSc Computer Science',
+        cgpa: 3.88,
+        graduationYear: '2026',
+        subscriptionStatus: 'premium',
+      ),
+      UserProfile(
+        uid: 'u_2',
+        name: 'Tariqul Islam',
+        email: 'tariqul@buet.ac.bd',
+        phone: '+8801811000002',
+        country: 'Bangladesh',
+        university: 'BUET',
+        degree: 'BSc EEE',
+        cgpa: 3.74,
+        subscriptionStatus: 'free',
+      ),
+    ]);
+
+    final appsRepo = _MutableAdminApplications(<ScholarshipApplication>[
+      ScholarshipApplication(
+        id: 'app_1',
+        userId: 'u_1',
+        scholarshipId: 'sch_1',
+        scholarshipTitle: 'Romania Gov Grant',
+        country: 'Romania',
+        degree: 'Master',
+        status: ApplicationStatus.submitted,
+        rawStatus: 'submitted',
+        appliedAt: DateTime(2027, 1, 15),
+        documentCount: 3,
+      ),
+      ScholarshipApplication(
+        id: 'app_2',
+        userId: 'u_2',
+        scholarshipId: 'sch_1',
+        scholarshipTitle: 'Romania Gov Grant',
+        country: 'Romania',
+        degree: 'Master',
+        status: ApplicationStatus.underReview,
+        rawStatus: 'waiting',
+        appliedAt: DateTime(2027, 1, 16),
+        documentCount: 2,
+      ),
+    ]);
+
+    final webDeps = ScholarBirdDependencies(
+      config: const AppConfig(target: AppPlatformTarget.web),
+      authRepository: _StatefulAuth(),
+      userRepository: usersRepo,
+      scholarshipRepository: scholarshipsRepo,
+      applicationRepository: appsRepo,
+      subscriptionRepository: _NoopSub(),
+      communityRepository: _NoopCommunity(),
+      mentorRepository: _NoopMentors(),
+      aiRepository: _NoopAi(),
+      moderationRepository: _NoopMod(),
+      knowledgeRepository: _NoopKnowledge(),
+      functionsGateway: _NoopGateway(),
+    );
+
+    await tester.pumpWidget(
+      _wrapWeb(webDeps, AdminConsoleView(onSignedOut: () {})),
+    );
+    await tester.pumpAndSettle();
+
+    // Visit Scholarships first (reproduces navigation sequence that got stuck).
+    await tester.tap(find.text('Scholarships').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Scholarships Catalogue'), findsOneWidget);
+
+    // Switch to Applications -> Scholarships Catalogue MUST be gone!
+    await tester.tap(find.text('Applications').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Scholarships Catalogue'), findsNothing);
+    expect(find.text('Applications Pipeline'), findsOneWidget);
+    expect(find.text('Ayesha Siddika'), findsOneWidget);
+    expect(find.text('Tariqul Islam'), findsOneWidget);
+    expect(find.text('1 Applied'), findsOneWidget);
+    expect(find.text('1 Waiting'), findsOneWidget);
+    expect(find.text('0 Approved'), findsOneWidget);
+    expect(find.text('0 Rejected'), findsOneWidget);
+
+    // Filter by Waiting -> only Tariqul remains visible.
+    await tester.tap(find.text('Waiting (1)'));
+    await tester.pumpAndSettle();
+    expect(find.text('Tariqul Islam'), findsOneWidget);
+    expect(find.text('Ayesha Siddika'), findsNothing);
+
+    // Approve Tariqul directly from the card.
+    await tester.tap(find.text('Approved').first);
+    await tester.pumpAndSettle();
+    expect(appsRepo.statusUpdates.last['status'], 'accepted');
+    expect(find.text('1 Approved'), findsOneWidget);
+
+    // Switch to Users -> Scholarships Catalogue & Applications Pipeline MUST be gone!
+    await tester.tap(find.text('Users').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Scholarships Catalogue'), findsNothing);
+    expect(find.text('Applications Pipeline'), findsNothing);
+    expect(find.text('Users Directory'), findsOneWidget);
+
+    // Left profile portraits + right basic details rendered cleanly.
+    expect(find.byType(WebAdminPersonAvatar), findsNWidgets(2));
+    expect(find.text('ayesha@nsu.edu'), findsOneWidget);
+    expect(find.text('North South University'), findsOneWidget);
+    expect(find.text('+8801711000001'), findsOneWidget);
+    expect(find.text('BUET'), findsOneWidget);
+
+    // Assert portrait sits left of details in card layout.
+    final avatarRect = tester.getRect(find.byType(WebAdminPersonAvatar).first);
+    final emailRect = tester.getRect(find.text('ayesha@nsu.edu'));
+    expect(avatarRect.right, lessThan(emailRect.left));
+
+    // Mobile Admin remains untouched (uses classic mobile/compact layout without Web cards).
+    tester.view.physicalSize = const Size(390, 844);
+    final mobileDeps = ScholarBirdDependencies(
+      config: const AppConfig(target: AppPlatformTarget.mobile),
+      authRepository: _StatefulAuth(),
+      userRepository: usersRepo,
+      scholarshipRepository: scholarshipsRepo,
+      applicationRepository: appsRepo,
+      subscriptionRepository: _NoopSub(),
+      communityRepository: _NoopCommunity(),
+      mentorRepository: _NoopMentors(),
+      aiRepository: _NoopAi(),
+      moderationRepository: _NoopMod(),
+      knowledgeRepository: _NoopKnowledge(),
+      functionsGateway: _NoopGateway(),
+    );
+    await tester.pumpWidget(
+      ScholarBirdScope(
+        dependencies: mobileDeps,
+        child: MaterialApp(
+          theme: ScholarBirdTheme.light(),
+          home: AdminConsoleView(onSignedOut: () {}),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.menu));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(
+        of: find.byType(Drawer),
+        matching: find.text('Users'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Users Directory'), findsNothing);
+    expect(find.byType(WebAdminPersonAvatar), findsNothing);
+
+    await tester.tap(find.byIcon(Icons.menu));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(
+        of: find.byType(Drawer),
+        matching: find.text('Applications'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Applications Pipeline'), findsNothing);
+  });
+
+  testWidgets(
+      'Web Moderator Panel renders Dashboard, Scholarships, Moderator Applications, Community, Reports, Profile, and enforces security boundaries & error states',
+      (tester) async {
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final modAppsRepo = _ModeratorAppsSpy([
+      ScholarshipApplication(
+        id: 'app_mod_1',
+        userId: 'u_student_1',
+        scholarshipId: 'sch_1',
+        scholarshipTitle: 'DAAD Masters Fellowship',
+        country: 'Germany',
+        degree: 'Master',
+        applicantName: 'Nadia Karim',
+        applicantEmail: 'nadia@buet.ac.bd',
+        status: ApplicationStatus.submitted,
+        rawStatus: 'submitted',
+        appliedAt: DateTime(2027, 2, 10),
+        documentCount: 4,
+      ),
+    ]);
+    final scholarshipsRepo = _MutableAdminScholarships(const <Scholarship>[
+      Scholarship(
+        id: 'sch_1',
+        title: 'DAAD Masters Fellowship',
+        country: 'Germany',
+        degree: 'Master',
+        funding: 'Fully Funded',
+        deadline: '2027-05-01',
+        description: 'Engineering award',
+      ),
+    ]);
+    final modUserRepo = _ModScopedUserRepo(
+      const UserProfile(
+        uid: 'u_mod',
+        name: 'Farhan Moderator',
+        email: 'farhan.mod@scholarbird.app',
+        country: 'Bangladesh',
+        role: UserRole.moderator,
+      ),
+    );
+    final modDeps = _buildDeps(
+      auth: _StatefulAuth(
+        initialUser: const AuthSessionUser(
+          uid: 'u_mod',
+          email: 'farhan.mod@scholarbird.app',
+          displayName: 'Farhan Moderator',
+          emailVerified: true,
+        ),
+      ),
+      users: modUserRepo,
+      scholarships: scholarshipsRepo,
+      applications: modAppsRepo,
+    );
+
+    // 1. RoleAuthGate routes Moderator directly into Web Moderator Panel Dashboard.
+    await tester.pumpWidget(
+      _wrapWeb(
+        modDeps,
+        RoleAuthGate(
+          studentHomeBuilder: (_) => const Text('Student Home'),
+          onAuthenticated: (_, __) {},
+          onSignedOut: (_) {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Welcome back, Farhan Moderator'), findsOneWidget);
+    expect(find.text('Pending Work Indicators'), findsOneWidget);
+    expect(find.text('Quick Action Shortcuts'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('Moderator Profile & Access Scope'),
+      250,
+      scrollable: find.descendant(
+        of: find.byType(WebModeratorDashboardTab),
+        matching: find.byType(Scrollable),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Moderator Profile & Access Scope'), findsOneWidget);
+    expect(modUserRepo.watchAllUsersCalls, 0);
+
+    // 2. Switch across all Web Moderator tabs safely.
+    await tester.tap(find.text('Scholarships').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Moderator · Scholarships Management'), findsOneWidget);
+    expect(find.text('DAAD Masters Fellowship'), findsOneWidget);
+
+    await tester.tap(find.text('Applications').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Applications Review Queue'), findsOneWidget);
+    expect(find.text('Moderator Scope'), findsOneWidget);
+    expect(find.text('Nadia Karim'), findsOneWidget);
+    // Moderator must never read private user list or perform Admin final approval/rejection.
+    expect(modUserRepo.watchAllUsersCalls, 0);
+    expect(modAppsRepo.queueReadCalls, greaterThan(0));
+    expect(find.widgetWithText(OutlinedButton, 'Approved'), findsNothing);
+    expect(find.widgetWithText(OutlinedButton, 'Rejected'), findsNothing);
+
+    await tester.tap(find.text('Waiting').first);
+    await tester.pumpAndSettle();
+    expect(modAppsRepo.reviewsSubmitted.length, 1);
+    expect(modAppsRepo.reviewsSubmitted.first['status'], 'reviewing');
+    expect(modAppsRepo.directStatusUpdates, 0);
+
+    await tester.tap(find.text('Escalate to Admin').first);
+    await tester.pumpAndSettle();
+    expect(modAppsRepo.reviewsSubmitted.last['escalatedToAdmin'], isTrue);
+
+    await tester.tap(find.text('Community Queue').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Queue Clear'), findsOneWidget);
+
+    await tester.tap(find.text('Content Reports').first);
+    await tester.pumpAndSettle();
+    expect(find.text('No Reports Pending'), findsOneWidget);
+
+    await tester.tap(find.text('Profile').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Authorization & Policy Scope'), findsOneWidget);
+    expect(
+      find.text('Restricted: Role Changes & Pro Billing'),
+      findsOneWidget,
+    );
+    expect(find.text('Users Directory'), findsNothing);
+    expect(find.text('Grant Pro Membership'), findsNothing);
+    expect(find.text('Promote to Moderator'), findsNothing);
+    expect(find.text('Suspend Account'), findsNothing);
+
+    // 3. Unauthorized (student) account cannot access ModeratorWorkspaceView.
+    final studentDeps = _buildDeps(
+      auth: _StatefulAuth(
+        initialUser: const AuthSessionUser(
+          uid: 'u_student',
+          email: 'student@scholarbird.app',
+          displayName: 'Student User',
+          emailVerified: true,
+        ),
+      ),
+      users: _MutableUsers(
+        const UserProfile(
+          uid: 'u_student',
+          name: 'Student User',
+          email: 'student@scholarbird.app',
+          role: UserRole.student,
+        ),
+      ),
+    );
+    await tester.pumpWidget(
+      _wrapWeb(
+        studentDeps,
+        ModeratorWorkspaceView(onSignedOut: () {}),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Access Restricted'), findsOneWidget);
+    expect(find.text('Moderator · Scholarships Management'), findsNothing);
+
+    // 4. RoleAuthGate prevents student from reaching Moderator route & surfaces errors visibly.
+    await tester.pumpWidget(
+      _wrapWeb(
+        studentDeps,
+        RoleAuthGate(
+          studentHomeBuilder: (_) => const Text('Student Portal'),
+          onAuthenticated: (_, __) {},
+          onSignedOut: (_) {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Student Portal'), findsOneWidget);
+    expect(find.text('Welcome back, Farhan Moderator'), findsNothing);
+
+    // 5. Permission / Firestore errors surface visible error UI instead of blank screen.
+    final failingDeps = _buildDeps(
+      auth: _StatefulAuth(
+        initialUser: const AuthSessionUser(
+          uid: 'u_mod',
+          email: 'farhan.mod@scholarbird.app',
+          displayName: 'Farhan Moderator',
+          emailVerified: true,
+        ),
+      ),
+      users: modUserRepo,
+      scholarships: _ErrorScholarshipsRepo(),
+      applications: _ErrorAppsRepo(),
+      community: _ErrorCommunityRepo(),
+      moderation: _ErrorModerationRepo(),
+    );
+    await tester.pumpWidget(
+      _wrapWeb(
+        failingDeps,
+        ModeratorWorkspaceView(onSignedOut: () {}),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.text(
+          'Some Moderation Feeds Encountered Authorization / Load Errors'),
+      findsOneWidget,
+    );
+
+    await tester.tap(find.text('Scholarships').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Unable to Load Scholarships'), findsOneWidget);
+
+    await tester.tap(find.text('Applications').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Unable to Load Applications'), findsOneWidget);
+
+    await tester.tap(find.text('Community Queue').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Unable to Load Community Queue'), findsOneWidget);
+
+    await tester.tap(find.text('Content Reports').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Unable to Load Reports'), findsOneWidget);
+  });
+}
+
+class _ModScopedUserRepo extends _MutableUsers {
+  _ModScopedUserRepo(super.profile);
+  int watchAllUsersCalls = 0;
+
+  @override
+  Stream<List<UserProfile>> watchAllUsers() {
+    watchAllUsersCalls++;
+    return super.watchAllUsers();
+  }
+}
+
+class _ModeratorAppsSpy extends _MutableAdminApplications
+    implements ModeratorApplicationReviewRepository {
+  _ModeratorAppsSpy(super.initial);
+  int queueReadCalls = 0;
+  int directStatusUpdates = 0;
+  final List<Map<String, Object?>> reviewsSubmitted = [];
+
+  @override
+  Stream<List<ScholarshipApplication>> watchModeratorReviewQueue() {
+    queueReadCalls++;
+    return watchAllApplications();
+  }
+
+  @override
+  Future<void> updateStatus(String uid, String applicationId, String status,
+      {String? adminNotes}) async {
+    directStatusUpdates++;
+    await super.updateStatus(uid, applicationId, status, adminNotes: adminNotes);
+  }
+
+  @override
+  Future<bool> submitModeratorReview({
+    required String applicationId,
+    required String status,
+    String? notes,
+    String? moderationNote,
+    bool escalatedToAdmin = false,
+    String? escalationNote,
+    String? applicantMessage,
+  }) async {
+    reviewsSubmitted.add({
+      'applicationId': applicationId,
+      'status': status,
+      'moderationNote': moderationNote,
+      'escalatedToAdmin': escalatedToAdmin,
+      'escalationNote': escalationNote,
+    });
+    return true;
+  }
+}
+
+class _ErrorScholarshipsRepo implements ScholarshipRepository {
+  @override
+  Future<void> deleteScholarship(String scholarshipId) async {}
+  @override
+  Future<Scholarship?> getById(String scholarshipId) async => null;
+  @override
+  Future<String> createScholarship(Map<String, dynamic> data) async => '';
+  @override
+  Future<void> toggleSaved(String uid, String scholarshipId) async {}
+  @override
+  Future<void> updateScholarship(
+      String scholarshipId, Map<String, dynamic> data) async {}
+  @override
+  Stream<Set<String>> watchSavedIds(String uid) => Stream.value(const {});
+  @override
+  Stream<List<Scholarship>> watchScholarships({bool includeHidden = false}) =>
+      Stream<List<Scholarship>>.error('permission-denied');
+}
+
+class _ErrorAppsRepo implements ApplicationRepository {
+  @override
+  Future<Map<String, dynamic>> startTracking(String scholarshipId) async =>
+      const {};
+  @override
+  Future<void> updateChecklist(
+      String uid, String applicationId, Map<String, bool> checklist) async {}
+  @override
+  Future<void> updateStatus(String uid, String applicationId, String status,
+      {String? adminNotes}) async {}
+  @override
+  Future<bool> verifyApplication(
+          {required String applicationId,
+          required String status,
+          String? notes,
+          String? applicantMessage}) async =>
+      false;
+  @override
+  Stream<List<ScholarshipApplication>> watchAllApplications() =>
+      Stream<List<ScholarshipApplication>>.error('permission-denied');
+  @override
+  Stream<List<ScholarshipApplication>> watchUserApplications(String uid) =>
+      Stream.value(const []);
+}
+
+class _ErrorCommunityRepo extends _NoopCommunity {
+  @override
+  Stream<List<CommunityPost>> watchPendingPosts() =>
+      Stream<List<CommunityPost>>.error('permission-denied');
+}
+
+class _ErrorModerationRepo extends _NoopMod {
+  @override
+  Stream<List<ContentReport>> watchReports() =>
+      Stream<List<ContentReport>>.error('permission-denied');
 }

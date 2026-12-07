@@ -6,7 +6,9 @@ import 'package:scholarbird_core/scholarbird_core.dart';
 import 'package:scholarbird_design_system/scholarbird_design_system.dart';
 import 'package:scholarbird_domain/scholarbird_domain.dart';
 
+import 'web_applications_manager.dart';
 import 'web_scholarship_manager.dart';
+import 'web_users_manager.dart';
 
 class AdminConsoleView extends StatefulWidget {
   const AdminConsoleView({
@@ -117,7 +119,10 @@ class _AdminConsoleViewState extends State<AdminConsoleView> {
           },
         ),
       ],
-      body: pages[_tab],
+      body: KeyedSubtree(
+        key: ValueKey<int>(_tab),
+        child: pages[_tab],
+      ),
     );
   }
 }
@@ -482,6 +487,9 @@ class _AdminApplicationsTab extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final deps = ScholarBirdScope.of(context);
+    if (kIsWeb || deps.config.target == AppPlatformTarget.web) {
+      return const WebApplicationsManagementTab();
+    }
     final isWide = ScholarBirdBreakpoints.isWide(context);
     return StreamBuilder<List<ScholarshipApplication>>(
       stream: deps.applicationRepository.watchAllApplications(),
@@ -597,6 +605,9 @@ class _AdminUsersTab extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final deps = ScholarBirdScope.of(context);
+    if (kIsWeb || deps.config.target == AppPlatformTarget.web) {
+      return const WebUsersManagementTab();
+    }
     final isWide = ScholarBirdBreakpoints.isWide(context);
     return StreamBuilder<List<UserProfile>>(
       stream: deps.userRepository.watchAllUsers(),

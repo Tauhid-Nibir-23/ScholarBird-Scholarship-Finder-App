@@ -129,6 +129,8 @@ class FirestoreMappers {
           'photoURL',
           'profileImageUrl',
           'avatarUrl',
+          'profilePhoto',
+          'image',
         ],
         bucket: SupabaseConfig.profileImagesBucket,
       );
@@ -206,7 +208,33 @@ class FirestoreMappers {
         checklist[k.toString()] = v == true;
       });
     }
+    final rawProfileSnap = data['profileSnapshot'];
+    final profileSnap = rawProfileSnap is Map
+        ? rawProfileSnap.map((k, v) => MapEntry(k.toString(), v))
+        : const <String, dynamic>{};
+    final rawDocsSnap = data['documentsSnapshot'];
+    final docsSnapCount = rawDocsSnap is Map ? rawDocsSnap.length : 0;
     final rawStatus = (data['status'] ?? 'pending').toString();
+    final applicantName = (data['applicantName'] ??
+            data['userName'] ??
+            profileSnap['name'] ??
+            profileSnap['displayName'] ??
+            '')
+        .toString()
+        .trim();
+    final applicantEmail = (data['applicantEmail'] ??
+            data['userEmail'] ??
+            profileSnap['email'] ??
+            '')
+        .toString()
+        .trim();
+    final directApplicantPhoto = _resolveProfilePhotoUrl(<String, dynamic>{
+      'photoUrl': data['applicantPhotoUrl'] ?? data['userPhotoUrl'] ?? '',
+      'profileImage': data['applicantProfileImage'] ?? '',
+    });
+    final applicantPhotoUrl = directApplicantPhoto.isNotEmpty
+        ? directApplicantPhoto
+        : _resolveProfilePhotoUrl(profileSnap);
     return ScholarshipApplication(
       id: id,
       userId: (data['userId'] ?? '').toString(),
@@ -215,11 +243,11 @@ class FirestoreMappers {
           (data['scholarshipTitle'] ?? data['title'] ?? '').toString(),
       country: (data['country'] ?? '').toString(),
       degree: (data['degree'] ?? '').toString(),
-      imageUrl: (data['imageUrl'] ?? data['image'] ?? '').toString(),
-      applicantName:
-          (data['applicantName'] ?? data['userName'] ?? '').toString(),
-      applicantEmail:
-          (data['applicantEmail'] ?? data['userEmail'] ?? '').toString(),
+      university: (data['university'] ?? data['institution'] ?? '').toString(),
+      imageUrl: _resolveScholarshipBannerUrl(data),
+      applicantName: applicantName,
+      applicantEmail: applicantEmail,
+      applicantPhotoUrl: applicantPhotoUrl,
       status: ApplicationStatus.fromRaw(rawStatus),
       rawStatus: rawStatus,
       appliedAt: parseDate(ApplicationStatus.pickAppliedTimestamp(data)),
@@ -228,7 +256,7 @@ class FirestoreMappers {
       adminNotes: (data['adminNotes'] ?? data['notes'] ?? '').toString(),
       moderationNote: (data['moderationNote'] ?? '').toString(),
       escalatedToAdmin: data['escalatedToAdmin'] == true,
-      documentCount: asInt(data['documentCount']),
+      documentCount: asInt(data['documentCount'], docsSnapCount),
     );
   }
 

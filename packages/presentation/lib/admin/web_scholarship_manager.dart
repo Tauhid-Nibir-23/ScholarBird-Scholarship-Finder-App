@@ -167,16 +167,28 @@ class _WebScholarshipsManagementTabState
   @override
   Widget build(BuildContext context) {
     final deps = ScholarBirdScope.of(context);
-    return Scaffold(
-      backgroundColor: ScholarBirdColors.background,
-      body: StreamBuilder<List<Scholarship>>(
+    return ColoredBox(
+      color: ScholarBirdColors.background,
+      child: StreamBuilder<List<Scholarship>>(
         stream: deps.scholarshipRepository.watchScholarships(
           includeHidden: true,
         ),
         builder: (context, snap) {
-          if (snap.connectionState == ConnectionState.waiting) {
+          if (snap.connectionState == ConnectionState.waiting && !snap.hasData) {
             return const ScholarBirdStateView.loading(
               message: 'Loading scholarships catalogue…',
+            );
+          }
+          if (snap.hasError) {
+            return Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: ScholarBirdStateView.error(
+                  title: 'Unable to Load Scholarships',
+                  message:
+                      'Could not load scholarship records (${snap.error}). Check Firestore permissions or connection.',
+                ),
+              ),
             );
           }
           final all = snap.data ?? const <Scholarship>[];

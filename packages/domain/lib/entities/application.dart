@@ -29,6 +29,11 @@ enum ApplicationStatus {
       case 'under_review':
       case 'under review':
       case 'reviewing':
+      case 'waiting':
+      case 'waitlisted':
+      case 'waiting_list':
+      case 'waiting list':
+      case 'on_hold':
         return ApplicationStatus.underReview;
       case 'submitted':
       case 'applied':
@@ -64,9 +69,11 @@ class ScholarshipApplication {
     required this.scholarshipTitle,
     this.country = '',
     this.degree = '',
+    this.university = '',
     this.imageUrl = '',
     this.applicantName = '',
     this.applicantEmail = '',
+    this.applicantPhotoUrl = '',
     this.status = ApplicationStatus.pending,
     this.rawStatus = 'pending',
     this.appliedAt,
@@ -84,9 +91,11 @@ class ScholarshipApplication {
   final String scholarshipTitle;
   final String country;
   final String degree;
+  final String university;
   final String imageUrl;
   final String applicantName;
   final String applicantEmail;
+  final String applicantPhotoUrl;
   final ApplicationStatus status;
   final String rawStatus;
   final DateTime? appliedAt;

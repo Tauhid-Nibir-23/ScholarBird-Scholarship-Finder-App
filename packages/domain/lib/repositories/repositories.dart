@@ -223,6 +223,22 @@ abstract interface class ApplicationRepository {
   });
 }
 
+/// Optional capability interface for Moderator-scoped application reviews
+/// reading the canonical top-level `/applications` queue without unrestricted
+/// private user directory access and mutating only via `verifyApplication`.
+abstract interface class ModeratorApplicationReviewRepository {
+  Stream<List<ScholarshipApplication>> watchModeratorReviewQueue();
+  Future<bool> submitModeratorReview({
+    required String applicationId,
+    required String status,
+    String? notes,
+    String? moderationNote,
+    bool escalatedToAdmin = false,
+    String? escalationNote,
+    String? applicantMessage,
+  });
+}
+
 abstract interface class SubscriptionRepository {
   Stream<SubscriptionInfo> watchSubscription(String uid);
   Future<SubscriptionInfo> activatePlan(
