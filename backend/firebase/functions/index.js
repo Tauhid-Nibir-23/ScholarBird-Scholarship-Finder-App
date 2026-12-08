@@ -2606,7 +2606,7 @@ exports.cancelSubscription = onCall(async (request) => {
 // (`GEMINI_API_KEY`) with local environment fallback during emulator tests.
 // =============================================================================
 
-const GEMINI_MODELS = ['gemini-3.8-flash', 'gemini-3.8-flash-lite', 'gemini-3.5-flash'];
+const GEMINI_MODELS = ['gemini-3.5-flash', 'gemini-3.8-flash', 'gemini-3.8-flash-lite'];
 const MAX_AI_PROMPT_CHARS = 32000;
 const AI_RATE_LIMIT_MAX_PER_MIN = 20;
 const ALLOWED_AI_RESPONSE_MIME_TYPES = new Set(['', 'text/plain', 'application/json']);

@@ -73,6 +73,7 @@ class CloudAiRepository implements AiRepository, MultimodalAiRepository {
       String.fromEnvironment('GOOGLE_API_KEY');
 
   static const List<String> _defaultModelCandidates = <String>[
+    'gemini-3.5-flash',
     'gemini-3.8-flash',
     'gemini-3.8-flash-lite',
   ];

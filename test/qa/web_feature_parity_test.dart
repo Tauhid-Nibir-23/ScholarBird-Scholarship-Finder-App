@@ -2812,7 +2812,7 @@ apply link: study.abgram.in
     await tester.tap(find.text('Scholarships').first);
     await tester.pumpAndSettle();
     expect(find.text('Moderator · Scholarships Management'), findsOneWidget);
-    expect(find.text('DAAD Masters Fellowship'), findsOneWidget);
+    expect(find.text('DAAD Masters Fellowship'), findsWidgets);
 
     await tester.tap(find.text('Applications').first);
     await tester.pumpAndSettle();

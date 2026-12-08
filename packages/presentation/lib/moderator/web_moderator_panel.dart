@@ -555,12 +555,12 @@ class _QuickShortcutsCard extends StatelessWidget {
                 OutlinedButton.icon(
                   onPressed: () => onNavigateTab(3),
                   icon: const Icon(Icons.forum_outlined, size: 18),
-                  label: const Text('Community Queue'),
+                  label: const Text('Open Community Queue'),
                 ),
                 OutlinedButton.icon(
                   onPressed: () => onNavigateTab(4),
                   icon: const Icon(Icons.flag_outlined, size: 18),
-                  label: const Text('Content Reports'),
+                  label: const Text('Inspect Content Reports'),
                 ),
                 OutlinedButton.icon(
                   onPressed: () => onNavigateTab(5),
