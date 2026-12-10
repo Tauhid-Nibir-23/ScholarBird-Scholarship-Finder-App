@@ -10,6 +10,7 @@ import 'repositories/firebase_monetization_repository.dart';
 import 'repositories/firebase_notification_and_document_repository.dart';
 import 'repositories/firebase_scholarship_and_application_repository.dart';
 import 'repositories/firebase_subscription_repository.dart';
+import 'repositories/http_scholarship_thumbnail_resolver.dart';
 
 /// Assembles the full dependency container for Mobile, Web, and Desktop apps.
 class ScholarBirdDependenciesFactory {
@@ -76,6 +77,11 @@ class ScholarBirdDependenciesFactory {
       ),
       activityLogRepository: FirebaseAdminActivityLogRepository(),
       chatHistoryStore: LocalChatHistoryStore(),
+      thumbnailResolver: HttpScholarshipThumbnailResolver(
+        geminiProxyUrl: config.geminiProxyUrl,
+        idTokenProvider: ({bool forceRefresh = false}) =>
+            authRepository.getIdToken(forceRefresh: forceRefresh),
+      ),
     );
   }
 }

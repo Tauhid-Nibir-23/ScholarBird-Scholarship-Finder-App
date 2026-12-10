@@ -39,6 +39,7 @@ class _WebScholarshipsManagementTabState
     extends State<WebScholarshipsManagementTab> {
   final TextEditingController _searchCtrl = TextEditingController();
   _WebScholarshipFilter _filter = _WebScholarshipFilter.all;
+  ScholarshipSortOption _sortOption = ScholarshipSortOption.defaultOrder;
   String _query = '';
 
   @override
@@ -47,9 +48,9 @@ class _WebScholarshipsManagementTabState
     super.dispose();
   }
 
-  List<Scholarship> _applyFilters(List<Scholarship> source) {
+  List<Scholarship> _applyFiltersAndSort(List<Scholarship> source) {
     final q = _query.trim().toLowerCase();
-    return source.where((s) {
+    final filtered = source.where((s) {
       switch (_filter) {
         case _WebScholarshipFilter.all:
           break;
@@ -77,6 +78,7 @@ class _WebScholarshipsManagementTabState
           s.field.toLowerCase().contains(q) ||
           s.deadline.toLowerCase().contains(q);
     }).toList();
+    return ScholarshipFilterService.sort(filtered, sortBy: _sortOption);
   }
 
   Future<void> _openEditor(
@@ -197,7 +199,7 @@ class _WebScholarshipsManagementTabState
           final fullyFundedCount = all
               .where((s) => s.funding.toLowerCase().contains('full'))
               .length;
-          final filtered = _applyFilters(all);
+          final filtered = _applyFiltersAndSort(all);
 
           return Align(
             alignment: Alignment.topCenter,
@@ -229,8 +231,10 @@ class _WebScholarshipsManagementTabState
                     controller: _searchCtrl,
                     query: _query,
                     activeFilter: _filter,
+                    sortOption: _sortOption,
                     onQueryChanged: (v) => setState(() => _query = v),
                     onFilterChanged: (f) => setState(() => _filter = f),
+                    onSortChanged: (s) => setState(() => _sortOption = s),
                     onClearSearch: () {
                       _searchCtrl.clear();
                       setState(() => _query = '');
@@ -273,6 +277,8 @@ class _WebScholarshipsManagementTabState
                                 setState(() {
                                   _query = '';
                                   _filter = _WebScholarshipFilter.all;
+                                  _sortOption =
+                                      ScholarshipSortOption.defaultOrder;
                                 });
                               },
                               child: const Text('Reset Filters'),
@@ -451,16 +457,20 @@ class _CatalogToolbar extends StatelessWidget {
     required this.controller,
     required this.query,
     required this.activeFilter,
+    required this.sortOption,
     required this.onQueryChanged,
     required this.onFilterChanged,
+    required this.onSortChanged,
     required this.onClearSearch,
   });
 
   final TextEditingController controller;
   final String query;
   final _WebScholarshipFilter activeFilter;
+  final ScholarshipSortOption sortOption;
   final ValueChanged<String> onQueryChanged;
   final ValueChanged<_WebScholarshipFilter> onFilterChanged;
+  final ValueChanged<ScholarshipSortOption> onSortChanged;
   final VoidCallback onClearSearch;
 
   @override
@@ -471,7 +481,7 @@ class _CatalogToolbar extends StatelessWidget {
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
         ConstrainedBox(
-          constraints: const BoxConstraints(minWidth: 280, maxWidth: 460),
+          constraints: const BoxConstraints(minWidth: 260, maxWidth: 440),
           child: TextField(
             controller: controller,
             onChanged: onQueryChanged,
@@ -516,6 +526,52 @@ class _CatalogToolbar extends StatelessWidget {
                 ),
               )
               .toList(),
+        ),
+        ConstrainedBox(
+          constraints: const BoxConstraints(minWidth: 220, maxWidth: 265),
+          child: DropdownButtonFormField<ScholarshipSortOption>(
+            key: const ValueKey('web_scholarships_sort_dropdown'),
+            isExpanded: true,
+            initialValue: sortOption,
+            onChanged: (value) {
+              if (value != null) {
+                onSortChanged(value);
+              }
+            },
+            items: ScholarshipSortOption.values
+                .map(
+                  (opt) => DropdownMenuItem<ScholarshipSortOption>(
+                    value: opt,
+                    child: Text(
+                      opt.label,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 13.5),
+                    ),
+                  ),
+                )
+                .toList(),
+            decoration: InputDecoration(
+              labelText: 'Sort by',
+              prefixIcon: const Icon(
+                Icons.sort_rounded,
+                color: ScholarBirdColors.primary,
+                size: 20,
+              ),
+              filled: true,
+              fillColor: ScholarBirdColors.surface,
+              isDense: true,
+              contentPadding:
+                  const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: const BorderSide(color: ScholarBirdColors.border),
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: const BorderSide(color: ScholarBirdColors.border),
+              ),
+            ),
+          ),
         ),
       ],
     );
@@ -933,6 +989,7 @@ class _WebScholarshipEditorDialogState
   bool _saving = false;
   bool _scanningAi = false;
   bool _uploadingBanner = false;
+  bool _fetchingThumbnail = false;
   bool _useFlyerAsBanner = false;
   bool _showPasteTextTool = false;
   String? _statusMessage;
@@ -1021,6 +1078,16 @@ class _WebScholarshipEditorDialogState
     if (picked == null || !mounted) {
       return;
     }
+    final keyFieldsEmpty = _titleCtrl.text.trim().isEmpty &&
+        _universityCtrl.text.trim().isEmpty;
+    if (keyFieldsEmpty) {
+      await _runAiFlyerExtraction(
+        picked,
+        preferBannerFallbackOnMiss: true,
+      );
+      return;
+    }
+
     setState(() {
       _scannedMedia = picked;
       _useFlyerAsBanner = true;
@@ -1029,6 +1096,92 @@ class _WebScholarshipEditorDialogState
       _statusIsError = false;
     });
     await _uploadMediaToBannerRepo(picked);
+  }
+
+  Future<bool> _fetchUniversityThumbnailFromLink({
+    bool silentWhenEmpty = false,
+  }) async {
+    final url = _officialUrlCtrl.text.trim();
+    final university = _universityCtrl.text.trim();
+    final country = _countryCtrl.text.trim();
+    final title = _titleCtrl.text.trim();
+
+    if (url.isEmpty && university.isEmpty && title.isEmpty) {
+      if (!silentWhenEmpty && mounted) {
+        setState(() {
+          _statusMessage =
+              'Enter an Official Apply Link or University name first to fetch a webpage photo.';
+          _statusIsError = true;
+        });
+      }
+      return false;
+    }
+
+    final resolver = ScholarBirdScope.of(context).thumbnailResolver;
+    if (resolver == null) {
+      if (!silentWhenEmpty && mounted) {
+        setState(() {
+          _statusMessage =
+              'Webpage thumbnail fetcher is not configured in this test scope.';
+          _statusIsError = true;
+        });
+      }
+      return false;
+    }
+
+    if (mounted) {
+      setState(() {
+        _fetchingThumbnail = true;
+        if (!silentWhenEmpty) {
+          _statusMessage = 'Fetching university photo from link…';
+          _statusIsError = false;
+        }
+      });
+    }
+
+    try {
+      final resolved = await resolver.resolveThumbnail(
+        officialUrl: url,
+        university: university,
+        country: country,
+        title: title,
+      );
+      if (!mounted) return false;
+      final imageUrl = resolved?.imageUrl.trim() ?? '';
+      if (imageUrl.isEmpty) {
+        setState(() {
+          _fetchingThumbnail = false;
+          if (!silentWhenEmpty) {
+            _statusMessage =
+                'No suitable campus photo was found on that webpage; paste an image URL or upload one directly.';
+            _statusIsError = false;
+          }
+        });
+        return false;
+      }
+
+      setState(() {
+        _fetchingThumbnail = false;
+        _imageUrlCtrl.text = imageUrl;
+        if (!silentWhenEmpty) {
+          _statusMessage = resolved?.source == 'wikimedia'
+              ? 'Attached university campus photo from Wikimedia Commons.'
+              : 'Fetched & attached thumbnail photo from the scholarship webpage!';
+          _statusIsError = false;
+        }
+      });
+      return true;
+    } catch (e) {
+      if (!mounted) return false;
+      setState(() {
+        _fetchingThumbnail = false;
+        if (!silentWhenEmpty) {
+          _statusMessage = 'Could not fetch webpage photo: $e';
+          _statusIsError = true;
+        }
+      });
+      return false;
+    }
   }
 
   Future<void> _uploadMediaToBannerRepo(PickedScholarshipMedia media) async {
@@ -1087,7 +1240,10 @@ class _WebScholarshipEditorDialogState
     await _runAiFlyerExtraction(picked);
   }
 
-  Future<void> _runAiFlyerExtraction(PickedScholarshipMedia media) async {
+  Future<void> _runAiFlyerExtraction(
+    PickedScholarshipMedia media, {
+    bool preferBannerFallbackOnMiss = false,
+  }) async {
     setState(() {
       _scannedMedia = media;
       _scanningAi = true;
@@ -1095,10 +1251,6 @@ class _WebScholarshipEditorDialogState
           'Analyzing "${media.fileName}" with ScholarBird AI Vision…';
       _statusIsError = false;
     });
-
-    if (_useFlyerAsBanner && _imageUrlCtrl.text.trim().isEmpty) {
-      unawaited(_uploadMediaToBannerRepo(media));
-    }
 
     final aiRepo = ScholarBirdScope.of(context).aiRepository;
     try {
@@ -1126,15 +1278,48 @@ class _WebScholarshipEditorDialogState
         return;
       }
       _applyExtractedDraft(draft);
+
+      var attachedPhotoFromWeb = false;
+      var uploadedFlyerBanner = false;
+      if (_useFlyerAsBanner && !preferBannerFallbackOnMiss) {
+        await _uploadMediaToBannerRepo(media);
+        uploadedFlyerBanner = _imageUrlCtrl.text.trim().isNotEmpty;
+      } else {
+        setState(() {
+          _statusMessage =
+              'AI extracted details! Fetching university photo from webpage link…';
+          _statusIsError = false;
+        });
+        attachedPhotoFromWeb = await _fetchUniversityThumbnailFromLink(
+          silentWhenEmpty: true,
+        );
+        if (!attachedPhotoFromWeb &&
+            (preferBannerFallbackOnMiss || _useFlyerAsBanner) &&
+            _imageUrlCtrl.text.trim().isEmpty) {
+          await _uploadMediaToBannerRepo(media);
+          uploadedFlyerBanner = _imageUrlCtrl.text.trim().isNotEmpty;
+        }
+      }
+
+      if (!mounted) {
+        return;
+      }
       setState(() {
         _scanningAi = false;
-        _statusMessage =
-            'AI extracted fields from flyer! Review left preview & right fields, then Save & Publish.';
+        _statusMessage = attachedPhotoFromWeb
+            ? 'AI auto-filled scholarship details and attached the university thumbnail from the webpage link!'
+            : uploadedFlyerBanner
+                ? 'AI auto-filled details and uploaded the picture cleanly.'
+                : 'AI extracted fields from flyer! Review left preview & right fields, or click Fetch Pic for a webpage photo.';
         _statusIsError = false;
       });
     } catch (e) {
       if (!mounted) {
         return;
+      }
+      if ((preferBannerFallbackOnMiss || _useFlyerAsBanner) &&
+          _imageUrlCtrl.text.trim().isEmpty) {
+        unawaited(_uploadMediaToBannerRepo(media));
       }
       setState(() {
         _scanningAi = false;
@@ -1182,11 +1367,24 @@ class _WebScholarshipEditorDialogState
       return;
     }
     _applyExtractedDraft(draft);
+    var attachedPhoto = false;
+    if (_imageUrlCtrl.text.trim().isEmpty) {
+      attachedPhoto = await _fetchUniversityThumbnailFromLink(
+        silentWhenEmpty: true,
+      );
+    }
+    if (!mounted) {
+      return;
+    }
     setState(() {
       _scanningAi = false;
-      _statusMessage = usedAi
-          ? 'AI parsed notice text cleanly — review fields and save!'
-          : 'Auto-filled fields from notice text using local structured parser.';
+      _statusMessage = attachedPhoto
+          ? (usedAi
+              ? 'AI parsed notice text & attached university thumbnail!'
+              : 'Auto-filled fields from text & attached university thumbnail!')
+          : (usedAi
+              ? 'AI parsed notice text cleanly — review fields and save!'
+              : 'Auto-filled fields from notice text using local structured parser.');
       _statusIsError = false;
     });
   }
@@ -1456,7 +1654,9 @@ class _WebScholarshipEditorDialogState
                 children: [
                   Expanded(
                     child: OutlinedButton.icon(
-                      onPressed: _uploadingBanner ? null : _uploadBannerPic,
+                      onPressed: (_uploadingBanner || _scanningAi)
+                          ? null
+                          : _uploadBannerPic,
                       icon: const Icon(Icons.add_photo_alternate_outlined,
                           size: 17),
                       label: Text(
@@ -1464,9 +1664,30 @@ class _WebScholarshipEditorDialogState
                       ),
                     ),
                   ),
-                  if (_scannedMedia != null &&
-                      _imageUrlCtrl.text.trim().isEmpty) ...[
-                    const SizedBox(width: 8),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: _fetchingThumbnail
+                          ? null
+                          : () => unawaited(_fetchUniversityThumbnailFromLink()),
+                      icon: _fetchingThumbnail
+                          ? const SizedBox(
+                              width: 15,
+                              height: 15,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.travel_explore_rounded, size: 17),
+                      label: Text(
+                        _fetchingThumbnail ? 'Fetching…' : 'Fetch Link Pic',
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              if (_scannedMedia != null) ...[
+                const SizedBox(height: 8),
+                Row(
+                  children: [
                     Expanded(
                       child: ElevatedButton.icon(
                         onPressed: _uploadingBanner
@@ -1476,9 +1697,21 @@ class _WebScholarshipEditorDialogState
                         label: const Text('Use Scan Pic'),
                       ),
                     ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: _scanningAi
+                            ? null
+                            : () => unawaited(
+                                  _runAiFlyerExtraction(_scannedMedia!),
+                                ),
+                        icon: const Icon(Icons.auto_awesome_rounded, size: 17),
+                        label: const Text('Re-scan AI'),
+                      ),
+                    ),
                   ],
-                ],
-              ),
+                ),
+              ],
               const SizedBox(height: 10),
               TextFormField(
                 controller: _imageUrlCtrl,
@@ -1561,7 +1794,7 @@ class _WebScholarshipEditorDialogState
                 onChanged: (v) =>
                     setState(() => _useFlyerAsBanner = v ?? false),
                 title: const Text(
-                  'Also upload scanned image as scholarship pic',
+                  'Prefer scanned image as scholarship pic',
                   style: TextStyle(fontSize: 12),
                 ),
               ),
@@ -1849,6 +2082,26 @@ class _WebScholarshipEditorDialogState
             decoration: _fieldDecoration(
               label: 'Official Apply Link / Website URL',
               hint: 'https://…',
+            ).copyWith(
+              suffixIcon: Padding(
+                padding: const EdgeInsets.only(right: 6),
+                child: TextButton.icon(
+                  onPressed: _fetchingThumbnail
+                      ? null
+                      : () => unawaited(_fetchUniversityThumbnailFromLink()),
+                  icon: _fetchingThumbnail
+                      ? const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.image_search_rounded, size: 16),
+                  label: Text(
+                    _fetchingThumbnail ? 'Fetching…' : 'Fetch Pic',
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                ),
+              ),
             ),
           ),
           if (!widget.isModeratorMode || widget.existing == null) ...[

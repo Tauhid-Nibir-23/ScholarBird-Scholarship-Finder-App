@@ -903,6 +903,7 @@ ScholarBirdDependencies _buildDeps({
   SubscriptionRepository? subscription,
   AiRepository? ai,
   AdminActivityLogRepository? activityLogs,
+  ScholarshipThumbnailResolver? thumbnailResolver,
 }) {
   return ScholarBirdDependencies(
     config: const AppConfig(target: AppPlatformTarget.web),
@@ -936,6 +937,7 @@ ScholarBirdDependencies _buildDeps({
     notificationRepository: notifications,
     documentRepository: documents,
     activityLogRepository: activityLogs,
+    thumbnailResolver: thumbnailResolver,
   );
 }
 
@@ -2944,6 +2946,404 @@ apply link: study.abgram.in
     await tester.pumpAndSettle();
     expect(find.text('Unable to Load Reports'), findsOneWidget);
   });
+
+  testWidgets(
+      'WebScholarshipEditorDialog Upload Card Pic auto-fills AI fields and attaches university webpage thumbnail',
+      (tester) async {
+    tester.view.physicalSize = const Size(1440, 1000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final repo = _MutableAdminScholarships(const []);
+    final fakeAi = _FakeMultimodalAi(
+      '''
+      {
+        "title": "Swedish Institute Scholarships for Global Professionals",
+        "university": "Uppsala University",
+        "country": "Sweden",
+        "degree": "Master",
+        "field": "Sustainability, Data Science",
+        "funding": "Fully Funded",
+        "amount": "Full Tuition + SEK 12,000/mo",
+        "deadline": "2026-02-26",
+        "officialUrl": "https://si.se/en/apply/scholarships/swedish-institute/",
+        "eligibility": ["Bachelors degree", "Work experience"],
+        "benefits": ["Full tuition fee", "Monthly living allowance"],
+        "documents": ["CV", "Motivation Letter"],
+        "minCgpa": 3.25,
+        "ieltsRequired": true,
+        "researchRequired": false,
+        "description": "Fully funded Master scholarship in Sweden."
+      }
+      ''',
+    );
+    final resolver = _FakeThumbnailResolver(
+      'https://si.se/uploads/uppsala-campus-photo.jpg',
+    );
+    final deps = _buildDeps(
+      scholarships: repo,
+      ai: fakeAi,
+      thumbnailResolver: resolver,
+    );
+
+    final tinyPng = Uint8List.fromList(<int>[
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+      0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+      0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+      0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+      0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41,
+      0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
+      0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00,
+      0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae,
+      0x42, 0x60, 0x82,
+    ]);
+
+    await tester.pumpWidget(
+      ScholarshipMediaCaptureScope(
+        captureFromCamera: (_) async => PickedScholarshipMedia(
+          fileName: 'cam_flyer.png',
+          bytes: tinyPng,
+          mimeType: 'image/png',
+        ),
+        pickFromGallery: (_) async => PickedScholarshipMedia(
+          fileName: 'si_flyer.png',
+          bytes: tinyPng,
+          mimeType: 'image/png',
+        ),
+        child: _wrapWeb(
+          deps,
+          Scaffold(
+            body: Center(
+              child: WebScholarshipEditorDialog(
+                repo: repo,
+                isModeratorMode: true,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Tapping "Upload Card Pic" on blank dialog extracts fields via AI Vision
+    // AND attaches the university thumbnail fetched from the extracted official link.
+    await tester.tap(find.text('Upload Card Pic'));
+    await tester.pumpAndSettle();
+
+    expect(fakeAi.imageCallCount, equals(1));
+    expect(resolver.calls.length, equals(1));
+    expect(
+      resolver.calls.first['officialUrl'],
+      equals('https://si.se/en/apply/scholarships/swedish-institute/'),
+    );
+    expect(resolver.calls.first['university'], equals('Uppsala University'));
+
+    expect(
+      find.text('Swedish Institute Scholarships for Global Professionals'),
+      findsOneWidget,
+    );
+    expect(find.text('Uppsala University'), findsOneWidget);
+    expect(find.text('Sweden'), findsOneWidget);
+    expect(
+      find.text('https://si.se/uploads/uppsala-campus-photo.jpg'),
+      findsOneWidget,
+    );
+
+    // Clicking "Save & Publish" persists extracted fields and webpage thumbnail.
+    await tester.tap(find.text('Save & Publish'));
+    await tester.pumpAndSettle();
+
+    expect(repo.createdPayloads.length, equals(1));
+    expect(
+      repo.createdPayloads.first['title'],
+      equals('Swedish Institute Scholarships for Global Professionals'),
+    );
+    expect(
+      repo.createdPayloads.first['imageUrl'],
+      equals('https://si.se/uploads/uppsala-campus-photo.jpg'),
+    );
+    expect(
+      repo.createdPayloads.first['officialUrl'],
+      equals('https://si.se/en/apply/scholarships/swedish-institute/'),
+    );
+  });
+
+  testWidgets(
+      'WebScholarshipEditorDialog Fetch Pic button resolves webpage thumbnail from typed Official Apply Link',
+      (tester) async {
+    tester.view.physicalSize = const Size(1440, 1000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final repo = _MutableAdminScholarships(const []);
+    final resolver = _FakeThumbnailResolver(
+      'https://ox.ac.uk/sites/default/files/oxford-radcliffe-camera.jpg',
+    );
+    final deps = _buildDeps(
+      scholarships: repo,
+      thumbnailResolver: resolver,
+    );
+
+    await tester.pumpWidget(
+      _wrapWeb(
+        deps,
+        Scaffold(
+          body: Center(
+            child: WebScholarshipEditorDialog(
+              repo: repo,
+              isModeratorMode: false,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Host University / Organization'),
+      'University of Oxford',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Official Apply Link / Website URL'),
+      'https://ox.ac.uk/clarendon',
+    );
+    await tester.tap(find.text('Fetch Pic'));
+    await tester.pumpAndSettle();
+
+    expect(resolver.calls.length, equals(1));
+    expect(resolver.calls.first['officialUrl'], equals('https://ox.ac.uk/clarendon'));
+    expect(
+      find.text('https://ox.ac.uk/sites/default/files/oxford-radcliffe-camera.jpg'),
+      findsOneWidget,
+    );
+  });
+
+  test(
+      'ScholarshipFilterService parses diverse deadlines and sorts by deadline, funding, country, university, featured, and newest',
+      () {
+    final ref = DateTime.utc(2026, 12, 10);
+    expect(
+      ScholarshipFilterService.parseDeadlineDate('2027-03-15',
+          referenceDate: ref),
+      DateTime.utc(2027, 3, 15),
+    );
+    expect(
+      ScholarshipFilterService.parseDeadlineDate('May 15', referenceDate: ref),
+      DateTime.utc(2027, 5, 15),
+    );
+    expect(
+      ScholarshipFilterService.parseDeadlineDate('December 15',
+          referenceDate: ref),
+      DateTime.utc(2026, 12, 15),
+    );
+    expect(
+      ScholarshipFilterService.parseDeadlineDate('Open / Varies',
+          referenceDate: ref),
+      isNull,
+    );
+
+    final items = <Scholarship>[
+      Scholarship(
+        id: 's_romania',
+        title: 'Romanian Government Scholarship',
+        university: 'Various Romanian Universities',
+        country: 'Romania',
+        degree: 'Master',
+        funding: 'Funding Unspecified',
+        deadline: '2027-04-30',
+        description: 'Romania govt scholarship',
+        createdAt: DateTime.utc(2026, 1, 10),
+      ),
+      Scholarship(
+        id: 's_carrier',
+        title: 'Willis H. Carrier Scholarship',
+        university: 'ASHRAE',
+        country: 'United States',
+        degree: 'Bachelor',
+        funding: '\$10,000',
+        deadline: 'December 15',
+        description: 'US engineering',
+        featured: true,
+        createdAt: DateTime.utc(2026, 5, 1),
+      ),
+      Scholarship(
+        id: 's_tartu',
+        title: 'University of Tartu Scholarship',
+        university: 'University of Tartu',
+        country: 'Estonia',
+        degree: 'Master',
+        funding: 'Fully Funded',
+        deadline: '2027-03-15',
+        description: 'Estonia scholarship',
+        createdAt: DateTime.utc(2026, 3, 1),
+      ),
+      const Scholarship(
+        id: 's_varies',
+        title: 'Aardvark Rolling Fellowship',
+        university: 'Boston College',
+        country: 'United States',
+        degree: 'PhD',
+        funding: 'Partial Funding',
+        deadline: 'Open / Varies',
+        description: 'Rolling fellowship',
+      ),
+    ];
+
+    final bySoonest = ScholarshipFilterService.sort(
+      items,
+      sortBy: ScholarshipSortOption.deadlineSoonest,
+      referenceDate: ref,
+    );
+    expect(
+      bySoonest.map((s) => s.id).toList(),
+      equals(['s_carrier', 's_tartu', 's_romania', 's_varies']),
+    );
+
+    final byLatest = ScholarshipFilterService.sort(
+      items,
+      sortBy: ScholarshipSortOption.deadlineLatest,
+      referenceDate: ref,
+    );
+    expect(
+      byLatest.map((s) => s.id).toList(),
+      equals(['s_romania', 's_tartu', 's_carrier', 's_varies']),
+    );
+
+    final byFunding = ScholarshipFilterService.sort(
+      items,
+      sortBy: ScholarshipSortOption.fundingPriority,
+      referenceDate: ref,
+    );
+    expect(byFunding.first.id, equals('s_tartu'));
+    expect(byFunding[1].id, equals('s_varies'));
+
+    final byCountry = ScholarshipFilterService.sort(
+      items,
+      sortBy: ScholarshipSortOption.countryAsc,
+    );
+    expect(byCountry.first.id, equals('s_tartu'));
+    expect(byCountry[1].id, equals('s_romania'));
+
+    final byFeatured = ScholarshipFilterService.sort(
+      items,
+      sortBy: ScholarshipSortOption.featuredFirst,
+      referenceDate: ref,
+    );
+    expect(byFeatured.first.id, equals('s_carrier'));
+
+    final byNewest = ScholarshipFilterService.sort(
+      items,
+      sortBy: ScholarshipSortOption.newestFirst,
+    );
+    expect(byNewest.first.id, equals('s_carrier'));
+  });
+
+  testWidgets(
+      'WebScholarshipsManagementTab Sort by dropdown reorders cards by deadline, funding, and country',
+      (tester) async {
+    tester.view.physicalSize = const Size(1440, 1000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final repo = _MutableAdminScholarships(const <Scholarship>[
+      Scholarship(
+        id: '1',
+        title: 'Beta Late Romania Grant',
+        university: 'Bucharest Univ',
+        country: 'Romania',
+        degree: 'Master',
+        funding: 'Funding Unspecified',
+        deadline: '2027-04-30',
+        description: 'Romania',
+      ),
+      Scholarship(
+        id: '2',
+        title: 'Alpha Earliest Tartu Grant',
+        university: 'University of Tartu',
+        country: 'Estonia',
+        degree: 'Master',
+        funding: 'Fully Funded',
+        deadline: '2027-03-15',
+        description: 'Tartu',
+      ),
+      Scholarship(
+        id: '3',
+        title: 'Gamma Varying Scholarship',
+        university: 'Auckland Univ',
+        country: 'Australia',
+        degree: 'PhD',
+        funding: 'Partial Funding',
+        deadline: 'Varies',
+        description: 'Australia',
+      ),
+    ]);
+
+    final deps = _buildDeps(scholarships: repo);
+    await tester.pumpWidget(
+      _wrapWeb(
+        deps,
+        const Scaffold(
+          body: WebScholarshipsManagementTab(isModeratorMode: false),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Sort by dropdown is visible in the toolbar.
+    final sortFinder =
+        find.byKey(const ValueKey('web_scholarships_sort_dropdown'));
+    expect(sortFinder, findsOneWidget);
+
+    // 1. Sort by Deadline (Soonest): Tartu (2027-03-15) appears before Romania (2027-04-30), and Varies last.
+    await tester.tap(sortFinder);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Deadline (Soonest)').last);
+    await tester.pumpAndSettle();
+
+    final tartuY = tester.getTopLeft(find.text('Alpha Earliest Tartu Grant')).dy;
+    final romaniaY = tester.getTopLeft(find.text('Beta Late Romania Grant')).dy;
+    final variesY = tester.getTopLeft(find.text('Gamma Varying Scholarship')).dy;
+    expect(tartuY, lessThan(romaniaY));
+    expect(romaniaY, lessThan(variesY));
+
+    // 2. Sort by Country (A–Z): Australia precedes Estonia and Romania.
+    await tester.tap(sortFinder);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Country (A–Z)').last);
+    await tester.pumpAndSettle();
+
+    final ausY = tester.getTopLeft(find.text('Gamma Varying Scholarship')).dy;
+    final estY = tester.getTopLeft(find.text('Alpha Earliest Tartu Grant')).dy;
+    final romY = tester.getTopLeft(find.text('Beta Late Romania Grant')).dy;
+    expect(ausY, lessThan(estY));
+    expect(estY, lessThan(romY));
+  });
+}
+
+class _FakeThumbnailResolver implements ScholarshipThumbnailResolver {
+  _FakeThumbnailResolver(this.imageUrl);
+  final String imageUrl;
+  final List<Map<String, String?>> calls = [];
+
+  @override
+  Future<ResolvedScholarshipThumbnail?> resolveThumbnail({
+    String? officialUrl,
+    String? university,
+    String? country,
+    String? title,
+  }) async {
+    calls.add({
+      'officialUrl': officialUrl,
+      'university': university,
+      'country': country,
+      'title': title,
+    });
+    return ResolvedScholarshipThumbnail(
+      imageUrl: imageUrl,
+      source: 'webpage',
+      candidates: [imageUrl],
+    );
+  }
 }
 
 class _ModScopedUserRepo extends _MutableUsers {

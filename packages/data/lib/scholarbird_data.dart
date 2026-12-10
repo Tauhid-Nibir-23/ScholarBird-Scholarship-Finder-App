@@ -14,6 +14,7 @@ export 'repositories/firebase_monetization_repository.dart';
 export 'repositories/firebase_notification_and_document_repository.dart';
 export 'repositories/firebase_scholarship_and_application_repository.dart';
 export 'repositories/firebase_subscription_repository.dart';
+export 'repositories/http_scholarship_thumbnail_resolver.dart';
 export 'scholarbird_dependencies_factory.dart';
 export 'services/pdf_export_service.dart';
 export 'services/private_document_storage_service.dart';

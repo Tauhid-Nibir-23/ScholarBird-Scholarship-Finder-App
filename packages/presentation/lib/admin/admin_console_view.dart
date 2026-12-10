@@ -916,16 +916,18 @@ class _AdminHealthTab extends StatelessWidget {
                 return Card(
                   child: ListTile(
                     leading: const Icon(Icons.auto_awesome_outlined),
-                    title: const Text('Gemini AI Server Proxy (`aiGenerate`)'),
+                    title: const Text('Cloudflare Gemini AI Worker Proxy'),
                     subtitle: Text(
                       snap.connectionState == ConnectionState.waiting
-                          ? 'Checking server secret…'
+                          ? 'Checking AI proxy configuration…'
                           : ready
-                              ? 'Configured securely via Firebase Functions secret'
-                              : 'Unavailable or GEMINI_API_KEY secret not yet set',
+                              ? deps.config.geminiProxyUrl.isNotEmpty
+                                  ? 'Configured via Cloudflare Worker (${deps.config.geminiProxyUrl})'
+                                  : 'Configured in local debug mode'
+                              : 'Not configured — set GEMINI_PROXY_URL at build time & upload Cloudflare GEMINI_API_KEY secret',
                     ),
                     trailing: ScholarBirdStatusBadge(
-                      label: ready ? 'Ready' : 'Check Secret',
+                      label: ready ? 'Ready' : 'Check Proxy',
                       tone: ready
                           ? ScholarBirdTone.success
                           : ScholarBirdTone.warning,

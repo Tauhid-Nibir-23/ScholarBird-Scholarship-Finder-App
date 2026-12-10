@@ -266,7 +266,7 @@ class _ScholarshipDiscoveryViewState extends State<ScholarshipDiscoveryView> {
               .toList()
             ..sort(),
         ];
-        final filtered = _filterUseCase(
+        var filtered = _filterUseCase(
           scholarships: visiblePool,
           query: _query,
           country: _country,
@@ -277,13 +277,19 @@ class _ScholarshipDiscoveryViewState extends State<ScholarshipDiscoveryView> {
           maxMinCgpa: _maxMinCgpa,
           maxBacklogsAllowed: _maxBacklogs,
         );
-        if (_sortBy == 'Deadline') {
-          filtered.sort((a, b) => a.deadline.compareTo(b.deadline));
-        } else if (_sortBy == 'Title A–Z') {
-          filtered.sort(
-            (a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()),
-          );
-        }
+        final sortOption = switch (_sortBy) {
+          'Deadline' => ScholarshipSortOption.deadlineSoonest,
+          'Deadline (Latest)' => ScholarshipSortOption.deadlineLatest,
+          'Title A–Z' => ScholarshipSortOption.titleAsc,
+          'Funding (Full First)' => ScholarshipSortOption.fundingPriority,
+          'Country (A–Z)' => ScholarshipSortOption.countryAsc,
+          'Newest Added' => ScholarshipSortOption.newestFirst,
+          _ => ScholarshipSortOption.defaultOrder,
+        };
+        filtered = ScholarshipFilterService.sort(
+          filtered,
+          sortBy: sortOption,
+        );
 
         return StreamBuilder<Set<String>>(
           stream: uid == null
@@ -462,7 +468,11 @@ class _ScholarshipDiscoveryViewState extends State<ScholarshipDiscoveryView> {
                                       items: const [
                                         'Default',
                                         'Deadline',
+                                        'Deadline (Latest)',
+                                        'Funding (Full First)',
+                                        'Country (A–Z)',
                                         'Title A–Z',
+                                        'Newest Added',
                                       ]
                                           .map((s) => DropdownMenuItem(
                                                 value: s,

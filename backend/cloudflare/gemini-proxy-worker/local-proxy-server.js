@@ -44,8 +44,11 @@ function buildLocalWorkerEnv() {
   return {
     FIREBASE_PROJECT_ID: getVar('FIREBASE_PROJECT_ID', 'scholarbird-6b7f3'),
     GEMINI_API_KEY: getVar('GEMINI_API_KEY') || getVar('GOOGLE_API_KEY'),
-    GEMINI_MODEL: getVar('GEMINI_MODEL', 'gemini-3.8-flash'),
-    GEMINI_FALLBACK_MODELS: getVar('GEMINI_FALLBACK_MODELS', 'gemini-3.8-flash-lite'),
+    GEMINI_MODEL: getVar('GEMINI_MODEL', 'gemini-3.5-flash-lite'),
+    GEMINI_FALLBACK_MODELS: getVar(
+      'GEMINI_FALLBACK_MODELS',
+      'gemini-3.1-flash-lite,gemini-3.5-flash,gemini-3.8-flash',
+    ),
     ALLOWED_ORIGINS: getVar(
       'ALLOWED_ORIGINS',
       'https://scholarbird-6b7f3.web.app,https://scholarbird-6b7f3.firebaseapp.com',
@@ -55,7 +58,7 @@ function buildLocalWorkerEnv() {
   };
 }
 
-function readNodeRequestBody(req, maxBytes = 128 * 1024) {
+function readNodeRequestBody(req, maxBytes = 4 * 1024 * 1024 + 4096) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let total = 0;

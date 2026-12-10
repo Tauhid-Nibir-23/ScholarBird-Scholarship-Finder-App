@@ -6,8 +6,10 @@ import {
   FIREBASE_CERTS_URL,
   FIRESTORE_REST_BASE,
   GEMINI_API_BASE,
+  extractPageImageCandidates,
   handleProxyRequest,
   resetWorkerCachesForTesting,
+  validateExternalHttpUrl,
 } from './src/index.js';
 
 function encodeDerLength(len) {
@@ -117,8 +119,8 @@ function baseEnv(extra = {}) {
   return {
     FIREBASE_PROJECT_ID: 'scholarbird-6b7f3',
     GEMINI_API_KEY: TEST_WORKER_KEY,
-    GEMINI_MODEL: 'gemini-3.8-flash',
-    GEMINI_FALLBACK_MODELS: 'gemini-3.8-flash-lite',
+    GEMINI_MODEL: 'gemini-3.5-flash-lite',
+    GEMINI_FALLBACK_MODELS: 'gemini-3.1-flash-lite,gemini-3.5-flash,gemini-3.8-flash',
     ALLOWED_ORIGINS: 'https://scholarbird-6b7f3.web.app',
     REQUIRE_PRO_ENTITLEMENT: 'true',
     ...extra,
@@ -185,7 +187,7 @@ test('accepts valid Firebase ID token + Pro entitlement and never exposes API ke
   const json = await res.json();
   assert.equal(json.ok, true);
   assert.equal(json.text, 'DAAD covers tuition.');
-  assert.equal(json.model, 'gemini-3.8-flash');
+  assert.equal(json.model, 'gemini-3.5-flash-lite');
   assert.ok(!capturedGeminiUrl.includes('key='));
   assert.equal(capturedGeminiHeaders['x-goog-api-key'], TEST_WORKER_KEY);
   assert.ok(!JSON.stringify(json).includes(TEST_WORKER_KEY));
@@ -412,9 +414,9 @@ test('falls back on 404 model availability error ONLY, never on 401/403/429/5xx'
         }
         if (String(url).startsWith(FIRESTORE_REST_BASE)) return proUserDocResponse();
         calledModelsA.push(String(url));
-        if (String(url).includes('gemini-3.8-flash:')) {
+        if (String(url).includes('gemini-3.5-flash-lite:')) {
           return new Response(
-            JSON.stringify({ error: { message: 'models/gemini-3.8-flash is not found' } }),
+            JSON.stringify({ error: { message: 'models/gemini-3.5-flash-lite is not found' } }),
             { status: 404 },
           );
         }
@@ -614,7 +616,7 @@ test('subtracts HTTP Age header when caching signing certificates', async () => 
   assert.equal(certFetchCount, 2);
 });
 
-test('allowlists only gemini-3.8-flash & gemini-3.8-flash-lite by default and rejects gemini-2.5-flash', async () => {
+test('allowlists verified Free Tier Gemini 3 models by default and rejects retired/nonexistent models', async () => {
   resetWorkerCachesForTesting();
   const token = createSignedJwt({ privateKey: primaryKeyPair.privateKey });
 
@@ -626,7 +628,12 @@ test('allowlists only gemini-3.8-flash & gemini-3.8-flash-lite by default and re
     return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'allowed' }] } }] }));
   };
 
-  for (const model of ['gemini-3.8-flash', 'gemini-3.8-flash-lite']) {
+  for (const model of [
+    'gemini-3.5-flash-lite',
+    'gemini-3.1-flash-lite',
+    'gemini-3.5-flash',
+    'gemini-3.8-flash',
+  ]) {
     const ok = await handleProxyRequest(
       makeRequest({ token: `Bearer ${token}`, body: { prompt: 'Check model', model } }),
       baseEnv(),
@@ -635,15 +642,49 @@ test('allowlists only gemini-3.8-flash & gemini-3.8-flash-lite by default and re
     assert.equal(ok.status, 200);
   }
 
-  const blocked = await handleProxyRequest(
-    makeRequest({
-      token: `Bearer ${token}`,
-      body: { prompt: 'Legacy model check', model: 'gemini-2.5-flash' },
-    }),
+  for (const blockedModel of ['gemini-2.5-flash', 'gemini-3.8-flash-lite']) {
+    const blocked = await handleProxyRequest(
+      makeRequest({
+        token: `Bearer ${token}`,
+        body: { prompt: 'Legacy/unknown model check', model: blockedModel },
+      }),
+      baseEnv(),
+      { fetchFn: mockFetch },
+    );
+    assert.equal(blocked.status, 400);
+  }
+});
+
+test('status action enforces auth and returns sanitized configured metadata without secrets', async () => {
+  resetWorkerCachesForTesting();
+  const token = createSignedJwt({ privateKey: primaryKeyPair.privateKey });
+
+  const unauthRes = await handleProxyRequest(
+    makeRequest({ body: { action: 'status' } }),
     baseEnv(),
-    { fetchFn: mockFetch },
+    { fetchFn: async () => new Response('{}', { status: 200 }) },
   );
-  assert.equal(blocked.status, 400);
+  assert.equal(unauthRes.status, 401);
+
+  const okRes = await handleProxyRequest(
+    makeRequest({ token: `Bearer ${token}`, body: { action: 'status' } }),
+    baseEnv(),
+    {
+      fetchFn: async (url) => {
+        if (url === FIREBASE_CERTS_URL) {
+          return new Response(JSON.stringify({ 'kid-primary': primaryPem }), { status: 200 });
+        }
+        if (String(url).startsWith(FIRESTORE_REST_BASE)) return proUserDocResponse();
+        throw new Error('status must not invoke upstream Gemini API');
+      },
+    },
+  );
+  assert.equal(okRes.status, 200);
+  const json = await okRes.json();
+  assert.equal(json.ok, true);
+  assert.equal(json.configured, true);
+  assert.equal(json.model, 'gemini-3.5-flash-lite');
+  assert.ok(!JSON.stringify(json).includes(TEST_WORKER_KEY));
 });
 
 test('aborts stalled Gemini upstream fetch via AbortController with sanitized 504 and never falls back', async () => {
@@ -715,4 +756,191 @@ test('clears header timeout on streaming responses so SSE stream completes past 
   assert.ok(sseText.includes('"Chunk 1 "'));
   assert.ok(sseText.includes('"Chunk 2"'));
   assert.ok(sseText.includes('data: [DONE]'));
+});
+
+test('validateExternalHttpUrl blocks private/loopback/metadata SSRF targets and accepts public URLs', () => {
+  assert.equal(validateExternalHttpUrl('http://127.0.0.1:8787/admin'), null);
+  assert.equal(validateExternalHttpUrl('http://169.254.169.254/latest/meta-data/'), null);
+  assert.equal(validateExternalHttpUrl('http://10.0.0.8/secret'), null);
+  assert.equal(validateExternalHttpUrl('http://192.168.1.1/router'), null);
+  assert.equal(validateExternalHttpUrl('http://172.16.0.5/internal'), null);
+  assert.equal(validateExternalHttpUrl('http://[::1]/'), null);
+  assert.equal(validateExternalHttpUrl('http://localhost/test'), null);
+  assert.equal(validateExternalHttpUrl('http://metadata.google.internal/computeMetadata/v1/'), null);
+  assert.equal(validateExternalHttpUrl('file:///etc/passwd'), null);
+  assert.equal(
+    validateExternalHttpUrl('si.se/en/apply/scholarships/swedish-institute'),
+    'https://si.se/en/apply/scholarships/swedish-institute',
+  );
+});
+
+test('extractPageImageCandidates prefers hero og:image and filters logos/icons/svgs', () => {
+  const html = `
+    <html>
+      <head>
+        <meta content="/assets/site-logo.svg" property="og:image" />
+        <meta content="/assets/favicon.png" name="twitter:image" />
+        <script type="application/ld+json">
+          {"@type":"WebPage","image":"https://cdn.example.edu/photos/kth-campus-aerial.jpg"}
+        </script>
+      </head>
+      <body>
+        <img src="/images/small-icon.png" width="32" height="32" alt="icon" />
+        <img src="/uploads/university-hall-hero.jpg" width="1200" height="630" alt="Main campus" />
+      </body>
+    </html>
+  `;
+  const candidates = extractPageImageCandidates(html, 'https://example.edu/scholarships/2027');
+  assert.equal(candidates[0], 'https://cdn.example.edu/photos/kth-campus-aerial.jpg');
+  assert.ok(candidates.includes('https://example.edu/uploads/university-hall-hero.jpg'));
+  assert.ok(!candidates.some((u) => u.includes('logo') || u.includes('favicon') || u.includes('small-icon')));
+});
+
+test('resolveThumbnail enforces auth/entitlement, extracts webpage hero photo, and falls back to Wikimedia', async () => {
+  resetWorkerCachesForTesting();
+  const token = createSignedJwt({ privateKey: primaryKeyPair.privateKey });
+
+  // 1. SSRF URL is rejected cleanly with 400 and never fetched.
+  let ssrfFetchAttempted = false;
+  const ssrfRes = await handleProxyRequest(
+    makeRequest({
+      token: `Bearer ${token}`,
+      body: { action: 'resolveThumbnail', url: 'http://169.254.169.254/latest/meta-data/' },
+    }),
+    baseEnv(),
+    {
+      fetchFn: async (url) => {
+        if (url === FIREBASE_CERTS_URL) {
+          return new Response(JSON.stringify({ 'kid-primary': primaryPem }), { status: 200 });
+        }
+        if (String(url).startsWith(FIRESTORE_REST_BASE)) return proUserDocResponse();
+        ssrfFetchAttempted = true;
+        return new Response('nope', { status: 500 });
+      },
+    },
+  );
+  assert.equal(ssrfRes.status, 400);
+  assert.equal(ssrfFetchAttempted, false);
+
+  // 2. Moderator with valid webpage extracts og:image hero photo.
+  const moderatorDoc = () =>
+    new Response(
+      JSON.stringify({
+        fields: { role: { stringValue: 'moderator' }, suspended: { booleanValue: false } },
+      }),
+      { status: 200 },
+    );
+  const webpageRes = await handleProxyRequest(
+    makeRequest({
+      token: `Bearer ${token}`,
+      body: {
+        action: 'resolveThumbnail',
+        url: 'https://si.se/en/apply/scholarships/',
+        university: 'Swedish Universities',
+      },
+    }),
+    baseEnv(),
+    {
+      fetchFn: async (url) => {
+        if (url === FIREBASE_CERTS_URL) {
+          return new Response(JSON.stringify({ 'kid-primary': primaryPem }), { status: 200 });
+        }
+        if (String(url).startsWith(FIRESTORE_REST_BASE)) return moderatorDoc();
+        return new Response(
+          '<html><head><meta property="og:image" content="https://si.se/uploads/stockholm-campus.jpg"></head></html>',
+          { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } },
+        );
+      },
+    },
+  );
+  assert.equal(webpageRes.status, 200);
+  const webpageJson = await webpageRes.json();
+  assert.equal(webpageJson.ok, true);
+  assert.equal(webpageJson.source, 'webpage');
+  assert.equal(webpageJson.imageUrl, 'https://si.se/uploads/stockholm-campus.jpg');
+
+  // 3. When target webpage yields no photo, falls back to Wikimedia campus photo.
+  const wikiFallbackRes = await handleProxyRequest(
+    makeRequest({
+      token: `Bearer ${token}`,
+      body: {
+        action: 'resolveThumbnail',
+        url: 'https://si.se/text-only-notice',
+        university: 'Uppsala University',
+        country: 'Sweden',
+      },
+    }),
+    baseEnv(),
+    {
+      fetchFn: async (url) => {
+        if (url === FIREBASE_CERTS_URL) {
+          return new Response(JSON.stringify({ 'kid-primary': primaryPem }), { status: 200 });
+        }
+        if (String(url).startsWith(FIRESTORE_REST_BASE)) return moderatorDoc();
+        if (String(url).startsWith('https://si.se/')) {
+          return new Response('<html><body>No photos here</body></html>', {
+            status: 200,
+            headers: { 'Content-Type': 'text/html' },
+          });
+        }
+        if (String(url).startsWith('https://en.wikipedia.org/w/api.php')) {
+          return new Response(
+            JSON.stringify({
+              query: {
+                pages: {
+                  '1': {
+                    index: 0,
+                    title: 'Uppsala University',
+                    thumbnail: {
+                      source: 'https://upload.wikimedia.org/wikipedia/commons/uppsala_main.jpg',
+                      width: 1200,
+                    },
+                  },
+                },
+              },
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response('', { status: 404 });
+      },
+    },
+  );
+  assert.equal(wikiFallbackRes.status, 200);
+  const wikiJson = await wikiFallbackRes.json();
+  assert.equal(wikiJson.source, 'wikimedia');
+  assert.equal(wikiJson.imageUrl, 'https://upload.wikimedia.org/wikipedia/commons/uppsala_main.jpg');
+});
+
+test('accepts multimodal flyer payloads larger than 128 KB up to 4 MB limit', async () => {
+  resetWorkerCachesForTesting();
+  const token = createSignedJwt({ privateKey: primaryKeyPair.privateKey });
+  const largeBase64 = 'A'.repeat(220 * 1024); // ~220 KB (> 128 KB old local-proxy cap, < 4 MB limit)
+
+  const res = await handleProxyRequest(
+    makeRequest({
+      token: `Bearer ${token}`,
+      body: {
+        prompt: 'Extract fields',
+        imageBase64: largeBase64,
+        imageMimeType: 'image/jpeg',
+      },
+    }),
+    baseEnv(),
+    {
+      fetchFn: async (url) => {
+        if (url === FIREBASE_CERTS_URL) {
+          return new Response(JSON.stringify({ 'kid-primary': primaryPem }), { status: 200 });
+        }
+        if (String(url).startsWith(FIRESTORE_REST_BASE)) return proUserDocResponse();
+        return new Response(
+          JSON.stringify({ candidates: [{ content: { parts: [{ text: '{"title":"SI Global"}' }] } }] }),
+          { status: 200 },
+        );
+      },
+    },
+  );
+  assert.equal(res.status, 200);
+  const json = await res.json();
+  assert.equal(json.ok, true);
 });

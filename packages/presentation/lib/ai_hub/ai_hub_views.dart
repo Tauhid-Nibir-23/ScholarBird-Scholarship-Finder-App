@@ -442,11 +442,7 @@ class _AiAssistantChatViewState extends State<AiAssistantChatView> {
     final deps = ScholarBirdScope.of(context);
     final uid = _boundUid ?? '';
     final historySnapshot = List<ChatMessage>.unmodifiable(_messages);
-    final prompt = buildScholarBirdChatPrompt(
-      context: _chatContext,
-      history: historySnapshot,
-      userMessage: text,
-    );
+    final chatService = ScholarBirdChatService(aiRepository: deps.aiRepository);
 
     final now = DateTime.now();
     final assistantMsgId = '${now.microsecondsSinceEpoch}_a';
@@ -466,7 +462,11 @@ class _AiAssistantChatViewState extends State<AiAssistantChatView> {
     await _persistHistory(deps, uid);
 
     try {
-      await for (final chunk in deps.aiRepository.generateRawStream(prompt)) {
+      await for (final chunk in chatService.streamReply(
+        context: _chatContext,
+        history: historySnapshot,
+        userMessage: text,
+      )) {
         if (!mounted) return;
         buffer.write(chunk);
         final streamedText = buffer.toString();

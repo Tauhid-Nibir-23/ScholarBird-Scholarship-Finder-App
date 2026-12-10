@@ -4,8 +4,8 @@ compatibility_date = "2026-12-01"
 
 [vars]
 FIREBASE_PROJECT_ID = "scholarbird-6b7f3"
-GEMINI_MODEL = "gemini-3.8-flash"
-GEMINI_FALLBACK_MODELS = "gemini-3.8-flash-lite"
+GEMINI_MODEL = "gemini-3.5-flash-lite"
+GEMINI_FALLBACK_MODELS = "gemini-3.1-flash-lite,gemini-3.5-flash,gemini-3.8-flash"
 ALLOWED_ORIGINS = "https://scholarbird-6b7f3.web.app,https://scholarbird-6b7f3.firebaseapp.com"
 ALLOW_LOCALHOST_ORIGINS = "false"
 REQUIRE_PRO_ENTITLEMENT = "true"
@@ -21,8 +21,8 @@ name = "scholarbird-gemini-proxy-staging"
 
 [env.staging.vars]
 FIREBASE_PROJECT_ID = "scholarbird-6b7f3"
-GEMINI_MODEL = "gemini-3.8-flash"
-GEMINI_FALLBACK_MODELS = "gemini-3.8-flash-lite"
+GEMINI_MODEL = "gemini-3.5-flash-lite"
+GEMINI_FALLBACK_MODELS = "gemini-3.1-flash-lite,gemini-3.5-flash,gemini-3.8-flash"
 # Replace with your exact staging Web origin (never use "*"):
 ALLOWED_ORIGINS = "https://REPLACE_WITH_STAGING_WEB_ORIGIN"
 ALLOW_LOCALHOST_ORIGINS = "false"

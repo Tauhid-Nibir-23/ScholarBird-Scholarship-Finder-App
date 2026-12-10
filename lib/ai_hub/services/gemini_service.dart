@@ -114,14 +114,14 @@ class GeminiService {
     if (apiKey == null) return null;
     return <GenerativeModel>[
       jsonMode
+          ? _createModel('gemini-3.5-flash-lite', apiKey)
+          : _createStreamingModel('gemini-3.5-flash-lite', apiKey),
+      jsonMode
+          ? _createModel('gemini-3.1-flash-lite', apiKey)
+          : _createStreamingModel('gemini-3.1-flash-lite', apiKey),
+      jsonMode
           ? _createModel('gemini-3.5-flash', apiKey)
           : _createStreamingModel('gemini-3.5-flash', apiKey),
-      jsonMode
-          ? _createModel('gemini-3.8-flash', apiKey)
-          : _createStreamingModel('gemini-3.8-flash', apiKey),
-      jsonMode
-          ? _createModel('gemini-3.8-flash-lite', apiKey)
-          : _createStreamingModel('gemini-3.8-flash-lite', apiKey),
     ];
   }
 

@@ -72,6 +72,7 @@ jobs:
         run: |
           flutter build web --release \
             --dart-define-from-file=../../config/env/production.json \
+            --dart-define=GEMINI_PROXY_URL=${{ secrets.GEMINI_PROXY_URL }} \
             --dart-define=SUPABASE_URL=${{ secrets.PROD_SUPABASE_URL }} \
             --dart-define=SUPABASE_ANON_KEY=${{ secrets.PROD_SUPABASE_ANON_KEY }}
       - uses: actions/upload-artifact@v4
@@ -119,10 +120,12 @@ jobs:
         run: |
           flutter build appbundle --release \
             --android-project-arg requireReleaseSigning=true \
-            --dart-define-from-file=../../config/env/production.json
+            --dart-define-from-file=../../config/env/production.json \
+            --dart-define=GEMINI_PROXY_URL=${{ secrets.GEMINI_PROXY_URL }}
           flutter build apk --release --split-per-abi \
             --android-project-arg requireReleaseSigning=true \
-            --dart-define-from-file=../../config/env/production.json
+            --dart-define-from-file=../../config/env/production.json \
+            --dart-define=GEMINI_PROXY_URL=${{ secrets.GEMINI_PROXY_URL }}
       - name: Clean sensitive keystore material after build
         if: always()
         run: rm -f apps/mobile/android/upload-keystore.jks apps/mobile/android/app/google-services.json
@@ -152,7 +155,8 @@ jobs:
         working-directory: apps/desktop
         run: |
           flutter build windows --release `
-            --dart-define-from-file=../../config/env/production.json
+            --dart-define-from-file=../../config/env/production.json `
+            --dart-define=GEMINI_PROXY_URL=${{ secrets.GEMINI_PROXY_URL }}
       - name: Package Inno Setup Installer if ISCC available
         shell: powershell
         run: |

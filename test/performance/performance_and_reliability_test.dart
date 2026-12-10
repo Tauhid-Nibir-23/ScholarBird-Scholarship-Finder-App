@@ -3,6 +3,8 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:scholarbird_core/scholarbird_core.dart';
 import 'package:scholarbird_data/scholarbird_data.dart';
 import 'package:scholarbird_design_system/scholarbird_design_system.dart';
@@ -447,35 +449,45 @@ void main() {
   test(
       'CloudAiRepository bounds prompt payload, retries transient errors, and tracks telemetry',
       () async {
-    int capturedPromptItems = 0;
-    int callIndex = 0;
+    var capturedPromptItems = 0;
+    var httpAttempts = 0;
     final gw = _FakeFunctionsGateway((name, params) async {
-      callIndex++;
-      if (callIndex == 1) {
+      throw StateError('Firebase Callable aiGenerate must not be called.');
+    });
+    final client = MockClient((request) async {
+      httpAttempts++;
+      if (httpAttempts == 1) {
         throw TimeoutException('Simulated upstream AI timeout');
       }
-      final prompt = (params?['prompt'] ?? '').toString();
+      final body = jsonDecode(request.body) as Map<String, dynamic>;
+      final prompt = (body['prompt'] ?? '').toString();
       final marker = 'SCHOLARSHIPS:\n';
       final start = prompt.indexOf(marker) + marker.length;
       final end = prompt.indexOf('\n\nReturn JSON only');
       final list = jsonDecode(prompt.substring(start, end)) as List;
       capturedPromptItems = list.length;
-      return {
-        'ok': true,
-        'model': 'gemini-2.5-flash',
-        'latencyMs': 185,
-        'text': jsonEncode([
-          {
-            'scholarshipName': 'DAAD STEM Excellence',
-            'matchProbability': '92%',
-            'reason': 'Strong academic and degree alignment.',
-          }
-        ]),
-      };
+      return http.Response(
+        jsonEncode({
+          'ok': true,
+          'model': 'gemini-3.5-flash-lite',
+          'latencyMs': 185,
+          'text': jsonEncode([
+            {
+              'scholarshipName': 'DAAD STEM Excellence',
+              'matchProbability': '92%',
+              'reason': 'Strong academic and degree alignment.',
+            }
+          ]),
+        }),
+        200,
+      );
     });
 
     final repo = CloudAiRepository(
       functionsGateway: gw,
+      httpClient: client,
+      geminiProxyUrl: 'https://scholarbird-gemini-proxy.example.workers.dev',
+      idTokenProvider: ({bool forceRefresh = false}) async => 'jwt-perf',
       requestTimeout: const Duration(seconds: 5),
     );
 
@@ -486,11 +498,12 @@ void main() {
 
     expect(recs.length, equals(1));
     expect(capturedPromptItems, equals(60));
-    expect(gw.calls, equals(2));
+    expect(gw.calls, equals(0));
+    expect(httpAttempts, equals(2));
     expect(repo.usageMetrics.totalRequests, equals(1));
     expect(repo.usageMetrics.successfulRequests, equals(1));
     expect(repo.usageMetrics.failedRequests, equals(0));
-    expect(repo.usageMetrics.lastModel, equals('gemini-2.5-flash'));
+    expect(repo.usageMetrics.lastModel, equals('gemini-3.5-flash-lite'));
     expect(repo.usageMetrics.lastLatencyMs, equals(185));
   });
 

@@ -25,6 +25,7 @@ class ScholarBirdDependencies {
     this.documentRepository,
     this.activityLogRepository,
     this.chatHistoryStore,
+    this.thumbnailResolver,
   });
 
   final AppConfig config;
@@ -45,6 +46,7 @@ class ScholarBirdDependencies {
   final UserDocumentRepository? documentRepository;
   final AdminActivityLogRepository? activityLogRepository;
   final ChatHistoryStore? chatHistoryStore;
+  final ScholarshipThumbnailResolver? thumbnailResolver;
 }
 
 /// Inherited lookup exposing [ScholarBirdDependencies] to presentation widgets

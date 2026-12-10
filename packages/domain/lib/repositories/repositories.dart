@@ -318,6 +318,21 @@ abstract interface class MultimodalAiRepository {
   });
 }
 
+/// Optional capability interface allowing AI repositories that target a backend
+/// proxy supporting separate system instructions (such as the Cloudflare Worker)
+/// to pass [systemInstruction] explicitly alongside the turn prompt.
+abstract interface class SystemPromptAiRepository {
+  Future<String> generateRawWithSystem(
+    String prompt, {
+    String? systemInstruction,
+  });
+
+  Stream<String> generateRawStreamWithSystem(
+    String prompt, {
+    String? systemInstruction,
+  });
+}
+
 /// Optional scholarship banner upload capability backed by Supabase
 /// `scholarship-banners` storage without breaking test doubles.
 abstract interface class ScholarshipBannerRepository {
@@ -325,6 +340,31 @@ abstract interface class ScholarshipBannerRepository {
     required String fileName,
     required List<int> bytes,
     String contentType = 'image/jpeg',
+  });
+}
+
+/// Result returned when resolving a real scholarship/university thumbnail from
+/// an official scholarship webpage or Wikimedia campus records.
+class ResolvedScholarshipThumbnail {
+  const ResolvedScholarshipThumbnail({
+    required this.imageUrl,
+    this.source = 'webpage',
+    this.candidates = const <String>[],
+  });
+
+  final String imageUrl;
+  final String source;
+  final List<String> candidates;
+}
+
+/// Optional resolver that fetches a scholarship/university card thumbnail URL
+/// from an official webpage URL or university metadata.
+abstract interface class ScholarshipThumbnailResolver {
+  Future<ResolvedScholarshipThumbnail?> resolveThumbnail({
+    String? officialUrl,
+    String? university,
+    String? country,
+    String? title,
   });
 }
 

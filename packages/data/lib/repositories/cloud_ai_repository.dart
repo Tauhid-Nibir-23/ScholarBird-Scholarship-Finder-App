@@ -31,9 +31,10 @@ typedef AiIdTokenProvider = Future<String?> Function({bool forceRefresh});
 /// Cloudflare Workers HTTPS proxy (`GEMINI_PROXY_URL`) using the user's
 /// verified Firebase ID token, preserving local-dev support and failing closed
 /// in unconfigured release builds without falling back to client-side keys.
-class CloudAiRepository implements AiRepository, MultimodalAiRepository {
+class CloudAiRepository
+    implements AiRepository, MultimodalAiRepository, SystemPromptAiRepository {
   CloudAiRepository({
-    required FunctionsGateway functionsGateway,
+    FunctionsGateway? functionsGateway,
     GenerativeModel? testModel,
     NetworkStatusMonitor? networkMonitor,
     http.Client? httpClient,
@@ -41,17 +42,18 @@ class CloudAiRepository implements AiRepository, MultimodalAiRepository {
     String? geminiModel,
     AiIdTokenProvider? idTokenProvider,
     bool? releaseModeOverrideForTesting,
+    bool? debugLocalhostWebOverrideForTesting,
     this.requestTimeout = const Duration(seconds: 45),
-  })  : _functionsGateway = functionsGateway,
-        _testModel = testModel,
+  })  : _testModel = testModel,
         _networkMonitor = networkMonitor ?? NetworkStatusMonitor.shared,
         _httpClient = httpClient,
         _geminiProxyUrl = geminiProxyUrl,
         _geminiModel = geminiModel,
         _idTokenProvider = idTokenProvider,
-        _releaseModeOverrideForTesting = releaseModeOverrideForTesting;
+        _releaseModeOverrideForTesting = releaseModeOverrideForTesting,
+        _debugLocalhostWebOverrideForTesting =
+            debugLocalhostWebOverrideForTesting;
 
-  final FunctionsGateway _functionsGateway;
   final GenerativeModel? _testModel;
   final NetworkStatusMonitor _networkMonitor;
   final http.Client? _httpClient;
@@ -59,6 +61,7 @@ class CloudAiRepository implements AiRepository, MultimodalAiRepository {
   final String? _geminiModel;
   final AiIdTokenProvider? _idTokenProvider;
   final bool? _releaseModeOverrideForTesting;
+  final bool? _debugLocalhostWebOverrideForTesting;
   final Duration requestTimeout;
 
   http.Client? _ownedHttpClient;
@@ -72,10 +75,12 @@ class CloudAiRepository implements AiRepository, MultimodalAiRepository {
   static const String _devGoogleApiKey =
       String.fromEnvironment('GOOGLE_API_KEY');
 
+  static const String _defaultPrimaryModel = 'gemini-3.5-flash-lite';
   static const List<String> _defaultModelCandidates = <String>[
+    'gemini-3.5-flash-lite',
+    'gemini-3.1-flash-lite',
     'gemini-3.5-flash',
     'gemini-3.8-flash',
-    'gemini-3.8-flash-lite',
   ];
 
   int _totalRequests = 0;
@@ -84,7 +89,29 @@ class CloudAiRepository implements AiRepository, MultimodalAiRepository {
   int? _lastLatencyMs;
   String? _lastModel;
 
+  static final Uri _defaultLocalDebugProxyUri =
+      Uri.parse('http://127.0.0.1:8787');
+
   bool get _isReleaseMode => _releaseModeOverrideForTesting ?? kReleaseMode;
+
+  bool get _isDebugLocalhostWeb =>
+      _debugLocalhostWebOverrideForTesting ??
+      (!_isReleaseMode &&
+          kIsWeb &&
+          _rawProxyUrl.isEmpty &&
+          _resolveDevApiKey() == null &&
+          (Uri.base.host == 'localhost' || Uri.base.host == '127.0.0.1'));
+
+  bool _isLocalProxyUnreachable(Object error) {
+    final msg = error.toString().toLowerCase();
+    return error is TimeoutException ||
+        error is http.ClientException ||
+        msg.contains('socketexception') ||
+        msg.contains('connection refused') ||
+        msg.contains('failed host lookup') ||
+        msg.contains('xmlhttprequest error') ||
+        msg.contains('failed to fetch');
+  }
 
   http.Client get _client =>
       _httpClient ?? (_ownedHttpClient ??= http.Client());
@@ -181,22 +208,42 @@ class CloudAiRepository implements AiRepository, MultimodalAiRepository {
       return _resolveProxyUri(throwOnInvalid: false) != null;
     }
     if (_resolveDevApiKey() != null) return true;
-    if (_isReleaseMode) {
-      // Release builds must use GEMINI_PROXY_URL and must not fall back to the
-      // unavailable Firebase aiGenerate callable on Spark.
-      return false;
+    if (_isDebugLocalhostWeb) {
+      try {
+        final req = http.Request('OPTIONS', _defaultLocalDebugProxyUri);
+        final res = await _client.send(req).timeout(const Duration(seconds: 2));
+        await res.stream.drain<void>().catchError((_) {});
+        return res.statusCode < 400;
+      } catch (_) {
+        return false;
+      }
     }
+    // Never probe nonexistent Firebase Cloud Functions (`aiGenerate`) on Spark.
+    return false;
+  }
+
+  /// Queries the configured Cloudflare Worker proxy (`action: status`) using
+  /// the signed-in user's Firebase ID token to verify server secret readiness.
+  Future<bool> checkRemoteHealth() async {
+    final proxyUri = _resolveProxyUri(throwOnInvalid: false);
+    if (proxyUri == null) return false;
     try {
-      final res = await RetryHelper.runWithTimeout(
-        () => _functionsGateway.call(
-          'aiGenerate',
-          parameters: const <String, dynamic>{'action': 'status'},
-        ),
-        timeout: const Duration(seconds: 12),
-        maxAttempts: 2,
+      final response = await _withSingle401Retry<http.Response>(
+        send: (idToken) => _client
+            .post(
+              proxyUri,
+              headers: <String, String>{
+                'Content-Type': 'application/json',
+                'Authorization': 'Bearer $idToken',
+              },
+              body: jsonEncode(const <String, dynamic>{'action': 'status'}),
+            )
+            .timeout(const Duration(seconds: 8)),
+        statusCodeOf: (r) => r.statusCode,
       );
-      _networkMonitor.markOnline();
-      return res['configured'] == true;
+      if (response.statusCode != 200) return false;
+      final decoded = _decodeJsonMap(response.body);
+      return decoded?['configured'] == true;
     } catch (_) {
       return false;
     }
@@ -254,6 +301,13 @@ Return JSON only: an array of at most five objects with scholarshipName, matchPr
   Future<String> generateRaw(String prompt) => _generate(prompt);
 
   @override
+  Future<String> generateRawWithSystem(
+    String prompt, {
+    String? systemInstruction,
+  }) =>
+      _generate(prompt, systemInstruction: systemInstruction);
+
+  @override
   Future<String> generateFromImage({
     required String prompt,
     required List<int> imageBytes,
@@ -272,13 +326,23 @@ Return JSON only: an array of at most five objects with scholarshipName, matchPr
   }
 
   @override
-  Stream<String> generateRawStream(String prompt) async* {
+  Stream<String> generateRawStream(String prompt) =>
+      generateRawStreamWithSystem(prompt);
+
+  @override
+  Stream<String> generateRawStreamWithSystem(
+    String prompt, {
+    String? systemInstruction,
+  }) async* {
     _totalRequests++;
     final sw = Stopwatch()..start();
     try {
       if (_testModel != null) {
-        await for (final chunk
-            in _testModel.generateContentStream([Content.text(prompt)])) {
+        final effectivePrompt = (systemInstruction ?? '').trim().isEmpty
+            ? prompt
+            : '$systemInstruction\n\n$prompt';
+        await for (final chunk in _testModel
+            .generateContentStream([Content.text(effectivePrompt)])) {
           final t = chunk.text;
           if (t != null && t.isNotEmpty) yield t;
         }
@@ -291,24 +355,41 @@ Return JSON only: an array of at most five objects with scholarshipName, matchPr
 
       if (_rawProxyUrl.isNotEmpty) {
         final proxyUri = _resolveProxyUri()!;
-        yield* _streamViaProxy(proxyUri, prompt, sw: sw);
+        yield* _streamViaProxy(
+          proxyUri,
+          prompt,
+          sw: sw,
+          systemInstruction: systemInstruction,
+        );
         return;
       }
 
       final devKey = _resolveDevApiKey();
       if (devKey != null) {
-        yield* _streamWithDevKey(devKey, prompt, sw: sw);
+        final effectivePrompt = (systemInstruction ?? '').trim().isEmpty
+            ? prompt
+            : '$systemInstruction\n\n$prompt';
+        yield* _streamWithDevKey(devKey, effectivePrompt, sw: sw);
         return;
       }
 
-      if (_isReleaseMode) {
-        throw const AppException(
-          'ScholarBird AI proxy is not configured (GEMINI_PROXY_URL is missing). Configure the Cloudflare Worker proxy to enable AI features.',
-        );
+      if (_isDebugLocalhostWeb) {
+        try {
+          yield* _streamViaProxy(
+            _defaultLocalDebugProxyUri,
+            prompt,
+            sw: sw,
+            systemInstruction: systemInstruction,
+          );
+          return;
+        } catch (err) {
+          if (!_isLocalProxyUnreachable(err)) rethrow;
+        }
       }
 
-      final text = await _callDebugFunctionsGateway(prompt, sw: sw);
-      if (text.isNotEmpty) yield text;
+      throw const AppException(
+        'ScholarBird AI proxy is not configured (GEMINI_PROXY_URL is missing). Configure the Cloudflare Worker proxy (`--dart-define=GEMINI_PROXY_URL=<worker-url>`) to enable AI features.',
+      );
     } catch (err) {
       sw.stop();
       _failedRequests++;
@@ -322,6 +403,7 @@ Return JSON only: an array of at most five objects with scholarshipName, matchPr
 
   Future<String> _generate(
     String prompt, {
+    String? systemInstruction,
     List<int>? imageBytes,
     String? imageMimeType,
     String? responseMimeType,
@@ -333,12 +415,15 @@ Return JSON only: an array of at most five objects with scholarshipName, matchPr
     final resolvedMime = rawMime.isEmpty ? 'image/jpeg' : rawMime;
     try {
       if (_testModel != null) {
+        final effectivePrompt = (systemInstruction ?? '').trim().isEmpty
+            ? prompt
+            : '$systemInstruction\n\n$prompt';
         final content = hasImage
             ? Content.multi(<Part>[
-                TextPart(prompt),
+                TextPart(effectivePrompt),
                 DataPart(resolvedMime, Uint8List.fromList(imageBytes)),
               ])
-            : Content.text(prompt);
+            : Content.text(effectivePrompt);
         final response = await _testModel.generateContent([content]);
         sw.stop();
         _successfulRequests++;
@@ -353,6 +438,7 @@ Return JSON only: an array of at most five objects with scholarshipName, matchPr
           proxyUri,
           prompt,
           sw: sw,
+          systemInstruction: systemInstruction,
           imageBytes: imageBytes,
           imageMimeType: resolvedMime,
           responseMimeType: responseMimeType,
@@ -361,9 +447,12 @@ Return JSON only: an array of at most five objects with scholarshipName, matchPr
 
       final devKey = _resolveDevApiKey();
       if (devKey != null) {
+        final effectivePrompt = (systemInstruction ?? '').trim().isEmpty
+            ? prompt
+            : '$systemInstruction\n\n$prompt';
         return await _generateWithDevKey(
           devKey,
-          prompt,
+          effectivePrompt,
           sw: sw,
           imageBytes: imageBytes,
           imageMimeType: resolvedMime,
@@ -371,18 +460,24 @@ Return JSON only: an array of at most five objects with scholarshipName, matchPr
         );
       }
 
-      if (_isReleaseMode) {
-        throw const AppException(
-          'ScholarBird AI proxy is not configured (GEMINI_PROXY_URL is missing). Configure the Cloudflare Worker proxy to enable AI features.',
-        );
+      if (_isDebugLocalhostWeb) {
+        try {
+          return await _generateViaProxy(
+            _defaultLocalDebugProxyUri,
+            prompt,
+            sw: sw,
+            systemInstruction: systemInstruction,
+            imageBytes: imageBytes,
+            imageMimeType: resolvedMime,
+            responseMimeType: responseMimeType,
+          );
+        } catch (err) {
+          if (!_isLocalProxyUnreachable(err)) rethrow;
+        }
       }
 
-      return await _callDebugFunctionsGateway(
-        prompt,
-        sw: sw,
-        imageBytes: imageBytes,
-        imageMimeType: resolvedMime,
-        responseMimeType: responseMimeType,
+      throw const AppException(
+        'ScholarBird AI proxy is not configured (GEMINI_PROXY_URL is missing). Configure the Cloudflare Worker proxy (`--dart-define=GEMINI_PROXY_URL=<worker-url>`) to enable AI features.',
       );
     } catch (err) {
       sw.stop();
@@ -422,17 +517,24 @@ Return JSON only: an array of at most five objects with scholarshipName, matchPr
     return response;
   }
 
+  bool _isRetryableTransportError(Object err) =>
+      err is! AppException &&
+      (err is TimeoutException || err is http.ClientException);
+
   Future<String> _generateViaProxy(
     Uri proxyUri,
     String prompt, {
     required Stopwatch sw,
+    String? systemInstruction,
     List<int>? imageBytes,
     String imageMimeType = 'image/jpeg',
     String? responseMimeType,
   }) async {
+    final trimmedSystem = (systemInstruction ?? '').trim();
     final bodyJson = jsonEncode(<String, dynamic>{
       'prompt': prompt,
       'stream': false,
+      if (trimmedSystem.isNotEmpty) 'systemInstruction': trimmedSystem,
       if (_configuredModel.isNotEmpty) 'model': _configuredModel,
       if (responseMimeType != null) 'responseMimeType': responseMimeType,
       if (imageBytes != null && imageBytes.isNotEmpty) ...<String, dynamic>{
@@ -441,133 +543,166 @@ Return JSON only: an array of at most five objects with scholarshipName, matchPr
       },
     });
 
-    final response = await _withSingle401Retry<http.Response>(
-      send: (idToken) => _client
-          .post(
-            proxyUri,
-            headers: <String, String>{
-              'Content-Type': 'application/json',
-              'Authorization': 'Bearer $idToken',
-            },
-            body: bodyJson,
-          )
-          .timeout(requestTimeout),
-      statusCodeOf: (r) => r.statusCode,
-    );
+    const maxAttempts = 2;
+    for (var attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        final response = await _withSingle401Retry<http.Response>(
+          send: (idToken) => _client
+              .post(
+                proxyUri,
+                headers: <String, String>{
+                  'Content-Type': 'application/json',
+                  'Authorization': 'Bearer $idToken',
+                },
+                body: bodyJson,
+              )
+              .timeout(requestTimeout),
+          statusCodeOf: (r) => r.statusCode,
+        );
 
-    if (response.statusCode != 200) {
-      throw _mapProxyHttpError(response.statusCode, response.body);
+        if (response.statusCode != 200) {
+          throw _mapProxyHttpError(response.statusCode, response.body);
+        }
+
+        final decoded = _decodeJsonMap(response.body);
+        final text = decoded?['text']?.toString() ?? '';
+        if (text.trim().isEmpty) {
+          throw const AppException('Gemini returned an empty response.');
+        }
+
+        sw.stop();
+        _successfulRequests++;
+        _lastLatencyMs = (decoded?['latencyMs'] is num)
+            ? (decoded!['latencyMs'] as num).toInt()
+            : sw.elapsedMilliseconds;
+        _lastModel = decoded?['model']?.toString() ??
+            (_configuredModel.isNotEmpty
+                ? _configuredModel
+                : _defaultPrimaryModel);
+        _networkMonitor.markOnline();
+        return text;
+      } catch (err) {
+        if (attempt + 1 < maxAttempts && _isRetryableTransportError(err)) {
+          await Future<void>.delayed(const Duration(milliseconds: 250));
+          continue;
+        }
+        rethrow;
+      }
     }
-
-    final decoded = _decodeJsonMap(response.body);
-    final text = decoded?['text']?.toString() ?? '';
-    if (text.trim().isEmpty) {
-      throw const AppException('Gemini returned an empty response.');
-    }
-
-    sw.stop();
-    _successfulRequests++;
-    _lastLatencyMs = (decoded?['latencyMs'] is num)
-        ? (decoded!['latencyMs'] as num).toInt()
-        : sw.elapsedMilliseconds;
-    _lastModel = decoded?['model']?.toString() ??
-        (_configuredModel.isNotEmpty ? _configuredModel : 'gemini-3.8-flash');
-    _networkMonitor.markOnline();
-    return text;
+    throw const AppException('Gemini request failed.');
   }
 
   Stream<String> _streamViaProxy(
     Uri proxyUri,
     String prompt, {
     required Stopwatch sw,
+    String? systemInstruction,
   }) async* {
+    final trimmedSystem = (systemInstruction ?? '').trim();
     final requestBody = jsonEncode(<String, dynamic>{
       'prompt': prompt,
       'stream': true,
+      if (trimmedSystem.isNotEmpty) 'systemInstruction': trimmedSystem,
       if (_configuredModel.isNotEmpty) 'model': _configuredModel,
     });
 
-    final streamed = await _withSingle401Retry<http.StreamedResponse>(
-      send: (idToken) {
-        final request = http.Request('POST', proxyUri)
-          ..headers.addAll(<String, String>{
-            'Content-Type': 'application/json',
-            'Accept': 'text/event-stream',
-            'Authorization': 'Bearer $idToken',
-          })
-          ..body = requestBody;
-        return _client.send(request).timeout(requestTimeout);
-      },
-      statusCodeOf: (r) => r.statusCode,
-      // Drain rejected 401 response before retrying so SSE output never duplicates.
-      onBeforeRetry: (r) => r.stream.drain<void>().catchError((_) {}),
-    );
+    const maxAttempts = 2;
+    for (var attempt = 0; attempt < maxAttempts; attempt++) {
+      var emittedAny = false;
+      try {
+        final streamed = await _withSingle401Retry<http.StreamedResponse>(
+          send: (idToken) {
+            final request = http.Request('POST', proxyUri)
+              ..headers.addAll(<String, String>{
+                'Content-Type': 'application/json',
+                'Accept': 'text/event-stream',
+                'Authorization': 'Bearer $idToken',
+              })
+              ..body = requestBody;
+            return _client.send(request).timeout(requestTimeout);
+          },
+          statusCodeOf: (r) => r.statusCode,
+          // Drain rejected 401 response before retrying so SSE output never duplicates.
+          onBeforeRetry: (r) => r.stream.drain<void>().catchError((_) {}),
+        );
 
-    if (streamed.statusCode != 200) {
-      final errBody = await streamed.stream.bytesToString();
-      throw _mapProxyHttpError(streamed.statusCode, errBody);
+        if (streamed.statusCode != 200) {
+          final errBody = await streamed.stream.bytesToString();
+          throw _mapProxyHttpError(streamed.statusCode, errBody);
+        }
+
+        final contentType =
+            (streamed.headers['content-type'] ?? '').toLowerCase();
+        if (!contentType.contains('text/event-stream')) {
+          final rawBody = await streamed.stream.bytesToString();
+          final decoded = _decodeJsonMap(rawBody);
+          final text = decoded?['text']?.toString() ?? '';
+          if (text.trim().isEmpty) {
+            throw const AppException('Gemini returned an empty response.');
+          }
+          sw.stop();
+          _successfulRequests++;
+          _lastLatencyMs = sw.elapsedMilliseconds;
+          _lastModel = decoded?['model']?.toString() ?? _defaultPrimaryModel;
+          _networkMonitor.markOnline();
+          yield text;
+          return;
+        }
+
+        var seenDone = false;
+        await for (final line in streamed.stream
+            .transform(utf8.decoder)
+            .transform(const LineSplitter())) {
+          if (seenDone) continue;
+          final trimmed = line.trim();
+          if (trimmed.isEmpty || !trimmed.startsWith('data:')) continue;
+          final data = trimmed.substring(5).trim();
+          if (data.isEmpty) continue;
+          if (data == '[DONE]') {
+            seenDone = true;
+            continue;
+          }
+
+          final decoded = _decodeJsonMap(data);
+          if (decoded == null) continue;
+          final streamErr = decoded['error']?.toString().trim() ?? '';
+          if (streamErr.isNotEmpty) {
+            throw AppException(streamErr);
+          }
+          final model = decoded['model']?.toString().trim();
+          if (model != null && model.isNotEmpty) {
+            _lastModel = model;
+          }
+          final chunkText =
+              decoded['text']?.toString() ?? decoded['delta']?.toString() ?? '';
+          if (chunkText.isNotEmpty) {
+            emittedAny = true;
+            yield chunkText;
+          }
+        }
+
+        if (!emittedAny) {
+          throw const AppException('Gemini returned an empty stream.');
+        }
+
+        sw.stop();
+        _successfulRequests++;
+        _lastLatencyMs = sw.elapsedMilliseconds;
+        _lastModel ??= _configuredModel.isNotEmpty
+            ? _configuredModel
+            : _defaultPrimaryModel;
+        _networkMonitor.markOnline();
+        return;
+      } catch (err) {
+        if (!emittedAny &&
+            attempt + 1 < maxAttempts &&
+            _isRetryableTransportError(err)) {
+          await Future<void>.delayed(const Duration(milliseconds: 250));
+          continue;
+        }
+        rethrow;
+      }
     }
-
-    final contentType = (streamed.headers['content-type'] ?? '').toLowerCase();
-    if (!contentType.contains('text/event-stream')) {
-      final rawBody = await streamed.stream.bytesToString();
-      final decoded = _decodeJsonMap(rawBody);
-      final text = decoded?['text']?.toString() ?? '';
-      if (text.trim().isEmpty) {
-        throw const AppException('Gemini returned an empty response.');
-      }
-      sw.stop();
-      _successfulRequests++;
-      _lastLatencyMs = sw.elapsedMilliseconds;
-      _lastModel = decoded?['model']?.toString() ?? 'gemini-3.8-flash';
-      _networkMonitor.markOnline();
-      yield text;
-      return;
-    }
-
-    var emittedAny = false;
-    var seenDone = false;
-    await for (final line in streamed.stream
-        .transform(utf8.decoder)
-        .transform(const LineSplitter())) {
-      if (seenDone) continue;
-      final trimmed = line.trim();
-      if (trimmed.isEmpty || !trimmed.startsWith('data:')) continue;
-      final data = trimmed.substring(5).trim();
-      if (data.isEmpty) continue;
-      if (data == '[DONE]') {
-        seenDone = true;
-        continue;
-      }
-
-      final decoded = _decodeJsonMap(data);
-      if (decoded == null) continue;
-      final streamErr = decoded['error']?.toString().trim() ?? '';
-      if (streamErr.isNotEmpty) {
-        throw AppException(streamErr);
-      }
-      final model = decoded['model']?.toString().trim();
-      if (model != null && model.isNotEmpty) {
-        _lastModel = model;
-      }
-      final chunkText =
-          decoded['text']?.toString() ?? decoded['delta']?.toString() ?? '';
-      if (chunkText.isNotEmpty) {
-        emittedAny = true;
-        yield chunkText;
-      }
-    }
-
-    if (!emittedAny) {
-      throw const AppException('Gemini returned an empty stream.');
-    }
-
-    sw.stop();
-    _successfulRequests++;
-    _lastLatencyMs = sw.elapsedMilliseconds;
-    _lastModel ??=
-        _configuredModel.isNotEmpty ? _configuredModel : 'gemini-3.8-flash';
-    _networkMonitor.markOnline();
   }
 
   Map<String, dynamic>? _decodeJsonMap(String body) {
@@ -703,37 +838,5 @@ Return JSON only: an array of at most five objects with scholarshipName, matchPr
       }
     }
     throw lastError ?? const AppException('Gemini stream failed.');
-  }
-
-  Future<String> _callDebugFunctionsGateway(
-    String prompt, {
-    required Stopwatch sw,
-    List<int>? imageBytes,
-    String imageMimeType = 'image/jpeg',
-    String? responseMimeType,
-  }) async {
-    final res = await RetryHelper.runWithTimeout(
-      () => _functionsGateway.call(
-        'aiGenerate',
-        parameters: <String, dynamic>{
-          'prompt': prompt,
-          if (responseMimeType != null) 'responseMimeType': responseMimeType,
-          if (imageBytes != null && imageBytes.isNotEmpty) ...<String, dynamic>{
-            'imageBase64': base64Encode(imageBytes),
-            'imageMimeType': imageMimeType,
-          },
-        },
-      ),
-      timeout: requestTimeout,
-      maxAttempts: 2,
-    );
-    sw.stop();
-    _successfulRequests++;
-    _lastLatencyMs = (res['latencyMs'] is num)
-        ? (res['latencyMs'] as num).toInt()
-        : sw.elapsedMilliseconds;
-    _lastModel = res['model']?.toString();
-    _networkMonitor.markOnline();
-    return (res['text'] ?? '').toString();
   }
 }

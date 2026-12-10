@@ -131,16 +131,26 @@ void main() {
     });
 
     test(
-        'CloudAiRepository parses status and top recommendations via aiGenerate',
+        'CloudAiRepository parses status and top recommendations via Cloudflare Worker proxy without aiGenerate callable',
         () async {
-      final repo = CloudAiRepository(
-        functionsGateway: _FakeGateway((name, params) async {
-          expect(name, equals('aiGenerate'));
-          if (params?['action'] == 'status') {
-            return {'ok': true, 'configured': true};
-          }
-          return {
+      var callableHits = 0;
+      final client = MockClient((request) async {
+        expect(request.headers['authorization'], equals('Bearer jwt-token'));
+        final body = jsonDecode(request.body) as Map<String, dynamic>;
+        if (body['action'] == 'status') {
+          return http.Response(
+            jsonEncode({
+              'ok': true,
+              'configured': true,
+              'model': 'gemini-3.5-flash-lite'
+            }),
+            200,
+          );
+        }
+        return http.Response(
+          jsonEncode({
             'ok': true,
+            'model': 'gemini-3.5-flash-lite',
             'text': jsonEncode([
               {
                 'scholarshipName': 'Chevening',
@@ -148,11 +158,23 @@ void main() {
                 'reason': 'Strong leadership match',
               }
             ]),
-          };
+          }),
+          200,
+        );
+      });
+
+      final repo = CloudAiRepository(
+        functionsGateway: _FakeGateway((name, params) async {
+          callableHits++;
+          return const {};
         }),
+        httpClient: client,
+        geminiProxyUrl: 'https://scholarbird-gemini-proxy.example.workers.dev',
+        idTokenProvider: ({bool forceRefresh = false}) async => 'jwt-token',
       );
 
       expect(await repo.isConfigured(), isTrue);
+      expect(await repo.checkRemoteHealth(), isTrue);
       final recs = await repo.recommendScholarships(
         const UserProfile(uid: 'u1', degree: 'Master', country: 'UK'),
         const [
@@ -167,6 +189,7 @@ void main() {
           ),
         ],
       );
+      expect(callableHits, equals(0));
       expect(recs, hasLength(1));
       expect(recs.first.scholarshipName, equals('Chevening'));
       expect(recs.first.matchProbability, equals('91%'));

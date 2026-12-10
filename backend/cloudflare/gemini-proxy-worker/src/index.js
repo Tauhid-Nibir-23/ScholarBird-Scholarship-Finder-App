@@ -19,8 +19,10 @@ export const GEMINI_API_BASE =
 export const FIRESTORE_REST_BASE = 'https://firestore.googleapis.com/v1';
 
 export const DEFAULT_ALLOWED_MODELS = [
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+  'gemini-3.5-flash',
   'gemini-3.8-flash',
-  'gemini-3.8-flash-lite',
 ];
 export const DEFAULT_UPSTREAM_TIMEOUT_MS = 25000;
 export const ALLOWED_RESPONSE_MIMES = new Set(['', 'text/plain', 'application/json']);
@@ -567,8 +569,10 @@ async function readBoundedJsonBody(request) {
 }
 
 function getAllowedModels(env) {
-  const primary = String(env?.GEMINI_MODEL || 'gemini-3.8-flash').trim();
-  const fallbacks = String(env?.GEMINI_FALLBACK_MODELS || 'gemini-3.8-flash-lite')
+  const primary = String(env?.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim();
+  const fallbacks = String(
+    env?.GEMINI_FALLBACK_MODELS || 'gemini-3.1-flash-lite,gemini-3.5-flash,gemini-3.8-flash',
+  )
     .split(',')
     .map((m) => m.trim())
     .filter(Boolean);
@@ -720,6 +724,501 @@ function createSsePassThroughStream(upstreamBody, modelUsed) {
   return upstreamBody.pipeThrough(transform);
 }
 
+const MAX_THUMBNAIL_HTML_BYTES = 512 * 1024;
+const THUMBNAIL_FETCH_TIMEOUT_MS = 8000;
+const BLOCKED_HOST_SUFFIXES = [
+  '.localhost',
+  '.local',
+  '.internal',
+  '.arpa',
+  '.home.arpa',
+  '.localdomain',
+];
+const REJECTED_IMAGE_SEGMENT_RE =
+  /(^|[-_/.])(logo|logos|favicon|icon|icons|sprite|sprites|flag|flags|avatar|avatars|badge|badges|crest|seal|spacer|pixel|1x1|blank|placeholder|spinner|loading|button|gravatar|emoji|ads?|doubleclick|googlesyndication)([-_/.]|\d|$)/i;
+const POSITIVE_IMAGE_HINT_RE =
+  /\b(campus|university|college|scholarship|hero|featured|building|hall|library|student|students|fellowship|grant|award|quad|gate|aerial|courtyard)\b/i;
+
+function decodeBasicHtmlEntities(value) {
+  return String(value || '')
+    .replace(/&amp;/gi, '&')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .trim();
+}
+
+export function normalizeExternalHttpUrl(rawUrl) {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) return '';
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (/^[a-z0-9][a-z0-9.-]*\.[a-z]{2,}(?:[/:?#].*)?$/i.test(trimmed)) {
+    return `https://${trimmed}`;
+  }
+  return trimmed;
+}
+
+function isDisallowedIpv4(host) {
+  const parts = host.split('.');
+  if (parts.length !== 4) return false;
+  const nums = [];
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return false;
+    if (part.length > 1 && part.startsWith('0')) return true; // Reject octal ambiguity.
+    const n = Number(part);
+    if (!Number.isInteger(n) || n < 0 || n > 255) return false;
+    nums.push(n);
+  }
+  const [a, b] = nums;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+  if (a >= 224) return true; // Multicast & reserved
+  return false;
+}
+
+function isDisallowedIpOrHost(hostname) {
+  const host = String(hostname || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '');
+  if (!host) return true;
+  if (host === 'localhost' || host === 'metadata' || host === 'metadata.google.internal') {
+    return true;
+  }
+  if (BLOCKED_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix))) {
+    return true;
+  }
+  if (/^\d+$/.test(host) || /^0x[0-9a-f]+$/i.test(host)) {
+    return true;
+  }
+  if (host.includes(':')) {
+    if (host === '::' || host === '::1') return true;
+    if (/^(fc|fd|fe[89ab])/i.test(host) || host.startsWith('::ffff:')) return true;
+    return true; // Disallow literal IPv6 targets for external thumbnail fetches.
+  }
+  if (!host.includes('.')) return true;
+  if (isDisallowedIpv4(host)) return true;
+  return false;
+}
+
+export function validateExternalHttpUrl(rawUrl) {
+  const normalized = normalizeExternalHttpUrl(rawUrl);
+  if (!normalized || normalized.length > 2048) return null;
+  let parsed;
+  try {
+    parsed = new URL(normalized);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+  if (parsed.username || parsed.password) return null;
+  if (isDisallowedIpOrHost(parsed.hostname)) return null;
+  return parsed.toString();
+}
+
+function isRejectedCandidateImageUrl(urlString, altOrClass = '') {
+  const validated = validateExternalHttpUrl(urlString);
+  if (!validated) return true;
+  let parsed;
+  try {
+    parsed = new URL(validated);
+  } catch {
+    return true;
+  }
+  const pathLower = parsed.pathname.toLowerCase();
+  if (pathLower.endsWith('.svg') || pathLower.endsWith('.ico') || pathLower.endsWith('.gif')) {
+    return true;
+  }
+  const checkStr = `${pathLower} ${parsed.search.toLowerCase()} ${String(altOrClass).toLowerCase()}`;
+  if (REJECTED_IMAGE_SEGMENT_RE.test(checkStr)) {
+    return true;
+  }
+  return false;
+}
+
+function parseHtmlTagAttributes(tagSource) {
+  const attrs = {};
+  const attrRe = /([a-zA-Z_:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g;
+  let match;
+  while ((match = attrRe.exec(tagSource)) !== null) {
+    const key = match[1].toLowerCase();
+    const value = decodeBasicHtmlEntities(match[2] ?? match[3] ?? match[4] ?? '');
+    if (!(key in attrs)) {
+      attrs[key] = value;
+    }
+  }
+  return attrs;
+}
+
+function resolveCandidateUrl(rawUrl, baseUrl) {
+  const cleaned = decodeBasicHtmlEntities(rawUrl);
+  if (!cleaned || cleaned.startsWith('data:') || cleaned.startsWith('javascript:')) {
+    return null;
+  }
+  try {
+    return new URL(cleaned, baseUrl).toString();
+  } catch {
+    return null;
+  }
+}
+
+function pickBestSrcFromSrcset(srcset) {
+  let bestUrl = '';
+  let bestWidth = -1;
+  for (const part of String(srcset || '').split(',')) {
+    const tokens = part.trim().split(/\s+/);
+    if (!tokens[0]) continue;
+    let width = 0;
+    const desc = tokens[1] || '';
+    const wMatch = desc.match(/^(\d+)w$/i);
+    const xMatch = desc.match(/^(\d+(?:\.\d+)?)x$/i);
+    if (wMatch) {
+      width = Number(wMatch[1]);
+    } else if (xMatch) {
+      width = Number(xMatch[1]) * 400;
+    }
+    if (bestUrl === '' || width > bestWidth) {
+      bestUrl = tokens[0];
+      bestWidth = width;
+    }
+  }
+  return bestUrl;
+}
+
+function collectJsonLdImages(node, out) {
+  if (!node) return;
+  if (typeof node === 'string') {
+    out.push(node);
+    return;
+  }
+  if (Array.isArray(node)) {
+    for (const item of node) collectJsonLdImages(item, out);
+    return;
+  }
+  if (typeof node === 'object') {
+    if (node.image) collectJsonLdImages(node.image, out);
+    if (node.thumbnailUrl) collectJsonLdImages(node.thumbnailUrl, out);
+    if (typeof node.url === 'string' && !node.image && !node.thumbnailUrl) {
+      out.push(node.url);
+    }
+  }
+}
+
+export function extractPageImageCandidates(html, baseUrl) {
+  const source = String(html || '');
+  if (!source || !baseUrl) return [];
+
+  let effectiveBaseUrl = baseUrl;
+  const baseTagMatch = source.match(/<base\b[^>]*>/i);
+  if (baseTagMatch) {
+    const baseAttrs = parseHtmlTagAttributes(baseTagMatch[0]);
+    if (baseAttrs.href) {
+      const resolvedBase = resolveCandidateUrl(baseAttrs.href, baseUrl);
+      if (validateExternalHttpUrl(resolvedBase)) {
+        effectiveBaseUrl = resolvedBase;
+      }
+    }
+  }
+
+  const scored = new Map();
+  const addCandidate = (rawUrl, score, hintText = '') => {
+    const resolved = resolveCandidateUrl(rawUrl, effectiveBaseUrl);
+    if (!resolved || isRejectedCandidateImageUrl(resolved, hintText)) return;
+    const prev = scored.get(resolved) ?? -1;
+    if (score > prev) {
+      scored.set(resolved, score);
+    }
+  };
+
+  const metaTags = source.match(/<meta\b[^>]*>/gi) || [];
+  for (const tag of metaTags) {
+    const attrs = parseHtmlTagAttributes(tag);
+    const key = (attrs.property || attrs.name || attrs.itemprop || '').toLowerCase();
+    const content = attrs.content || '';
+    if (!content) continue;
+    if (key === 'og:image' || key === 'og:image:secure_url' || key === 'og:image:url') {
+      addCandidate(content, 120);
+    } else if (key === 'twitter:image' || key === 'twitter:image:src') {
+      addCandidate(content, 105);
+    } else if (key === 'image' || key === 'thumbnail') {
+      addCandidate(content, 85);
+    }
+  }
+
+  const linkTags = source.match(/<link\b[^>]*>/gi) || [];
+  for (const tag of linkTags) {
+    const attrs = parseHtmlTagAttributes(tag);
+    const rel = (attrs.rel || '').toLowerCase();
+    if (rel === 'image_src' || (rel === 'preload' && (attrs.as || '').toLowerCase() === 'image')) {
+      if (attrs.href) addCandidate(attrs.href, 90);
+    }
+  }
+
+  const jsonLdRe = /<script\b[^>]*type\s*=\s*["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi;
+  let ldMatch;
+  while ((ldMatch = jsonLdRe.exec(source)) !== null) {
+    try {
+      const parsed = JSON.parse(ldMatch[1]);
+      const found = [];
+      collectJsonLdImages(parsed, found);
+      for (const rawImg of found) {
+        addCandidate(rawImg, 110);
+      }
+    } catch {
+      // Ignore malformed JSON-LD blocks on third-party websites.
+    }
+  }
+
+  const imgTags = (source.match(/<img\b[^>]*>/gi) || []).slice(0, 80);
+  for (const tag of imgTags) {
+    const attrs = parseHtmlTagAttributes(tag);
+    const rawSrc =
+      attrs['data-src'] ||
+      attrs['data-lazy-src'] ||
+      attrs['data-original'] ||
+      pickBestSrcFromSrcset(attrs.srcset) ||
+      attrs.src ||
+      '';
+    if (!rawSrc) continue;
+    const width = Number(attrs.width);
+    const height = Number(attrs.height);
+    if ((Number.isFinite(width) && width > 0 && width < 140) ||
+        (Number.isFinite(height) && height > 0 && height < 100)) {
+      continue;
+    }
+    const hintText = `${attrs.alt || ''} ${attrs.class || ''} ${attrs.id || ''}`;
+    let score = 60;
+    if (Number.isFinite(width) && width >= 400) score += 25;
+    if (POSITIVE_IMAGE_HINT_RE.test(`${hintText} ${rawSrc}`)) score += 20;
+    addCandidate(rawSrc, score, hintText);
+  }
+
+  return Array.from(scored.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 8)
+    .map(([url]) => url);
+}
+
+async function readBoundedText(response, maxBytes = MAX_THUMBNAIL_HTML_BYTES) {
+  if (!response.body || typeof response.body.getReader !== 'function') {
+    const text = await response.text();
+    return text.slice(0, maxBytes);
+  }
+  const reader = response.body.getReader();
+  const chunks = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    const remaining = maxBytes - total;
+    if (remaining <= 0) break;
+    if (value.byteLength > remaining) {
+      chunks.push(value.subarray(0, remaining));
+      total += remaining;
+      try {
+        await reader.cancel();
+      } catch {
+        // Ignore cancel failures when truncating HTML reads at 512 KB.
+      }
+      break;
+    }
+    chunks.push(value);
+    total += value.byteLength;
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder('utf-8', { fatal: false }).decode(merged);
+}
+
+async function fetchHtmlWithSafeRedirects(startUrl, fetchFn, timeoutMs) {
+  let currentUrl = validateExternalHttpUrl(startUrl);
+  if (!currentUrl) return null;
+
+  for (let hop = 0; hop < 4; hop++) {
+    const abortController = new AbortController();
+    const timer = setTimeout(() => abortController.abort(), timeoutMs);
+    let res;
+    try {
+      res = await fetchFn(currentUrl, {
+        method: 'GET',
+        redirect: 'manual',
+        headers: {
+          Accept: 'text/html,application/xhtml+xml,image/jpeg,image/png,image/webp;q=0.9,*/*;q=0.5',
+          'User-Agent': 'ScholarBirdBot/1.0 (+https://scholarbird-6b7f3.web.app)',
+        },
+        signal: abortController.signal,
+      });
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+
+    if (res.status >= 300 && res.status < 400) {
+      const location = res.headers?.get?.('location') || '';
+      const nextUrl = validateExternalHttpUrl(resolveCandidateUrl(location, currentUrl));
+      if (!nextUrl) return null;
+      currentUrl = nextUrl;
+      continue;
+    }
+
+    const finalUrl = res.url ? validateExternalHttpUrl(res.url) : currentUrl;
+    if (!finalUrl || !res.ok) return null;
+
+    const ctype = String(res.headers?.get?.('content-type') || '').toLowerCase();
+    if (ctype.startsWith('image/')) {
+      if (!isRejectedCandidateImageUrl(finalUrl)) {
+        return { directImageUrl: finalUrl, html: '', finalUrl };
+      }
+      return null;
+    }
+    if (ctype && !ctype.includes('html') && !ctype.includes('xhtml') && !ctype.includes('text/plain')) {
+      return null;
+    }
+
+    const html = await readBoundedText(res, MAX_THUMBNAIL_HTML_BYTES);
+    return { directImageUrl: '', html, finalUrl };
+  }
+  return null;
+}
+
+async function lookupWikimediaCampusPhoto({ university, title, country }, fetchFn, timeoutMs) {
+  const queries = [];
+  const uni = String(university || '').trim();
+  const tit = String(title || '').trim();
+  const cty = String(country || '').trim();
+  if (uni) queries.push(cty ? `${uni} ${cty}` : uni, uni);
+  if (tit) queries.push(tit);
+
+  const seenQueries = new Set();
+  for (const q of queries) {
+    if (!q || seenQueries.has(q)) continue;
+    seenQueries.add(q);
+
+    const apiUrl =
+      'https://en.wikipedia.org/w/api.php?action=query&generator=search' +
+      `&gsrsearch=${encodeURIComponent(q)}&gsrlimit=4` +
+      '&prop=pageimages&piprop=original|thumbnail&pithumbsize=1200&format=json';
+    const abortController = new AbortController();
+    const timer = setTimeout(() => abortController.abort(), timeoutMs);
+    try {
+      const res = await fetchFn(apiUrl, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        signal: abortController.signal,
+      });
+      if (!res.ok) continue;
+      const json = await res.json();
+      const pages = Object.values(json?.query?.pages || {}).sort(
+        (a, b) => (a.index ?? 99) - (b.index ?? 99),
+      );
+      for (const page of pages) {
+        const thumb = page?.thumbnail;
+        const original = page?.original;
+        const candidate = thumb?.source || original?.source || '';
+        const width = Number(thumb?.width || original?.width || 0);
+        if (width > 0 && width < 220) continue;
+        if (candidate && !isRejectedCandidateImageUrl(candidate, page?.title || '')) {
+          return candidate;
+        }
+      }
+    } catch {
+      // Fall through cleanly if Wikimedia lookup fails or times out.
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return '';
+}
+
+async function handleResolveThumbnailAction(data, { origin, fetchFn, upstreamTimeoutMs }) {
+  const rawUrl = typeof data.url === 'string' ? data.url.trim() : '';
+  const university = typeof data.university === 'string' ? data.university.trim() : '';
+  const title = typeof data.title === 'string' ? data.title.trim() : '';
+  const country = typeof data.country === 'string' ? data.country.trim() : '';
+
+  if (rawUrl && !validateExternalHttpUrl(rawUrl)) {
+    return jsonResponse(
+      400,
+      { ok: false, error: 'A valid public http(s) webpage URL is required.' },
+      origin,
+    );
+  }
+
+  const timeoutMs =
+    typeof upstreamTimeoutMs === 'number' && upstreamTimeoutMs > 0
+      ? Math.min(upstreamTimeoutMs, THUMBNAIL_FETCH_TIMEOUT_MS)
+      : THUMBNAIL_FETCH_TIMEOUT_MS;
+
+  if (rawUrl) {
+    const page = await fetchHtmlWithSafeRedirects(rawUrl, fetchFn, timeoutMs);
+    if (page?.directImageUrl) {
+      return jsonResponse(
+        200,
+        {
+          ok: true,
+          imageUrl: page.directImageUrl,
+          candidates: [page.directImageUrl],
+          source: 'direct-image',
+        },
+        origin,
+      );
+    }
+    if (page?.html) {
+      const candidates = extractPageImageCandidates(page.html, page.finalUrl);
+      if (candidates.length > 0) {
+        return jsonResponse(
+          200,
+          {
+            ok: true,
+            imageUrl: candidates[0],
+            candidates,
+            source: 'webpage',
+          },
+          origin,
+        );
+      }
+    }
+  }
+
+  const wikiImage = await lookupWikimediaCampusPhoto(
+    { university, title, country },
+    fetchFn,
+    timeoutMs,
+  );
+  if (wikiImage) {
+    return jsonResponse(
+      200,
+      {
+        ok: true,
+        imageUrl: wikiImage,
+        candidates: [wikiImage],
+        source: 'wikimedia',
+      },
+      origin,
+    );
+  }
+
+  return jsonResponse(
+    200,
+    {
+      ok: true,
+      imageUrl: '',
+      candidates: [],
+      source: 'none',
+    },
+    origin,
+  );
+}
+
 export async function handleProxyRequest(
   request,
   env,
@@ -748,15 +1247,6 @@ export async function handleProxyRequest(
     return jsonResponse(
       415,
       { ok: false, error: 'Content-Type must be application/json.' },
-      origin,
-    );
-  }
-
-  const apiKey = String(env?.GEMINI_API_KEY || '').trim();
-  if (!apiKey || apiKey === 'YOUR_KEY') {
-    return jsonResponse(
-      503,
-      { ok: false, error: 'Gemini proxy is not configured on the server.' },
       origin,
     );
   }
@@ -794,50 +1284,62 @@ export async function handleProxyRequest(
     );
   }
   const data = bodyResult.data;
+  const action = typeof data.action === 'string' ? data.action.trim() : '';
+  const isResolveThumbnail = action === 'resolveThumbnail';
+  const isStatusAction = action === 'status';
 
-  const prompt = typeof data.prompt === 'string' ? data.prompt.trim() : '';
-  if (!prompt) {
-    return jsonResponse(400, { ok: false, error: 'A non-empty prompt string is required.' }, origin);
-  }
-  if (prompt.length > MAX_PROMPT_CHARS) {
-    return jsonResponse(
-      400,
-      { ok: false, error: `Prompt exceeds ${MAX_PROMPT_CHARS} character limit.` },
-      origin,
-    );
-  }
+  const allowedModels = getAllowedModels(env);
+  let prompt = '';
+  let systemInstruction = '';
+  let responseMimeType = '';
+  let requestedModel = '';
+  const primary = allowedModels.primary;
+  const fallbacks = allowedModels.fallbacks;
 
-  const systemInstruction =
-    typeof data.systemInstruction === 'string' ? data.systemInstruction.trim() : '';
-  if (systemInstruction.length > MAX_SYSTEM_CHARS) {
-    return jsonResponse(
-      400,
-      { ok: false, error: `systemInstruction exceeds ${MAX_SYSTEM_CHARS} character limit.` },
-      origin,
-    );
-  }
+  if (!isResolveThumbnail && !isStatusAction) {
+    prompt = typeof data.prompt === 'string' ? data.prompt.trim() : '';
+    if (!prompt) {
+      return jsonResponse(400, { ok: false, error: 'A non-empty prompt string is required.' }, origin);
+    }
+    if (prompt.length > MAX_PROMPT_CHARS) {
+      return jsonResponse(
+        400,
+        { ok: false, error: `Prompt exceeds ${MAX_PROMPT_CHARS} character limit.` },
+        origin,
+      );
+    }
 
-  const responseMimeType =
-    data.responseMimeType === undefined || data.responseMimeType === null
-      ? ''
-      : String(data.responseMimeType).trim();
-  if (!ALLOWED_RESPONSE_MIMES.has(responseMimeType)) {
-    return jsonResponse(
-      400,
-      { ok: false, error: 'Unsupported responseMimeType.' },
-      origin,
-    );
-  }
+    systemInstruction =
+      typeof data.systemInstruction === 'string' ? data.systemInstruction.trim() : '';
+    if (systemInstruction.length > MAX_SYSTEM_CHARS) {
+      return jsonResponse(
+        400,
+        { ok: false, error: `systemInstruction exceeds ${MAX_SYSTEM_CHARS} character limit.` },
+        origin,
+      );
+    }
 
-  const { primary, fallbacks, allowedSet } = getAllowedModels(env);
-  const requestedModel =
-    data.model === undefined || data.model === null ? primary : String(data.model).trim();
-  if (!allowedSet.has(requestedModel)) {
-    return jsonResponse(
-      400,
-      { ok: false, error: `Unsupported model '${requestedModel}'.` },
-      origin,
-    );
+    responseMimeType =
+      data.responseMimeType === undefined || data.responseMimeType === null
+        ? ''
+        : String(data.responseMimeType).trim();
+    if (!ALLOWED_RESPONSE_MIMES.has(responseMimeType)) {
+      return jsonResponse(
+        400,
+        { ok: false, error: 'Unsupported responseMimeType.' },
+        origin,
+      );
+    }
+
+    requestedModel =
+      data.model === undefined || data.model === null ? primary : String(data.model).trim();
+    if (!allowedModels.allowedSet.has(requestedModel)) {
+      return jsonResponse(
+        400,
+        { ok: false, error: `Unsupported model '${requestedModel}'.` },
+        origin,
+      );
+    }
   }
 
   const requirePro =
@@ -889,6 +1391,38 @@ export async function handleProxyRequest(
       { ok: false, error: 'Rate limit exceeded for client IP. Please wait briefly.' },
       origin,
       { 'Retry-After': String(ipQuota.retryAfterSec) },
+    );
+  }
+
+  if (isResolveThumbnail) {
+    return handleResolveThumbnailAction(data, {
+      origin,
+      fetchFn,
+      upstreamTimeoutMs,
+    });
+  }
+
+  const apiKey = String(env?.GEMINI_API_KEY || '').trim();
+  const keyConfigured = Boolean(apiKey && apiKey !== 'YOUR_KEY');
+
+  if (isStatusAction) {
+    return jsonResponse(
+      200,
+      {
+        ok: true,
+        configured: keyConfigured,
+        model: primary,
+        fallbackModels: fallbacks,
+      },
+      origin,
+    );
+  }
+
+  if (!keyConfigured) {
+    return jsonResponse(
+      503,
+      { ok: false, error: 'Gemini proxy is not configured on the server.' },
+      origin,
     );
   }
 

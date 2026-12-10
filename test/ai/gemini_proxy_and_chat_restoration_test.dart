@@ -640,15 +640,22 @@ void main() {
         ],
       );
 
-      final history = List<ChatMessage>.generate(
-        16,
-        (i) => ChatMessage(
-          id: 'm_$i',
-          role: i.isEven ? ChatRole.user : ChatRole.assistant,
-          content: 'Turn message #$i',
-          createdAt: DateTime.utc(2026, 1, 1, 0, i),
+      final history = <ChatMessage>[
+        for (var i = 0; i < 16; i++)
+          ChatMessage(
+            id: 'm_$i',
+            role: i.isEven ? ChatRole.user : ChatRole.assistant,
+            content: 'Turn message #$i',
+            createdAt: DateTime.utc(2026, 1, 1, 0, i),
+          ),
+        // System error bubble must be excluded from the 12-turn conversation memory.
+        ChatMessage(
+          id: 'err_1',
+          role: ChatRole.system,
+          content: 'Unable to answer right now: transient error',
+          createdAt: DateTime.utc(2026, 1, 1, 0, 20),
         ),
-      );
+      ];
 
       final prompt = buildScholarBirdChatPrompt(
         context: ctx,
@@ -660,6 +667,9 @@ void main() {
       expect(prompt, contains('"uploadedDocuments":["CV"]'));
       expect(prompt, contains('"missingDocuments":["IELTS_TRF"]'));
       expect(prompt, contains('"referencesCount":1'));
+      expect(prompt, contains('"university":"BUET"'));
+      expect(prompt, contains('REFUSAL & SAFETY POLICY'));
+      expect(prompt, isNot(contains('Unable to answer right now')));
       // Turns 0..3 must be pruned; turns 4..15 (latest 12) remain.
       expect(prompt, isNot(contains('Turn message #0\n')));
       expect(prompt, isNot(contains('Turn message #3\n')));
@@ -849,6 +859,243 @@ void main() {
 
       expect(find.text('Germany offers DAAD funding.'), findsNothing);
       expect(await store.load('student_chat_1'), isEmpty);
+    });
+  });
+
+  group('ScholarshipPageImageParser & HttpScholarshipThumbnailResolver', () {
+    test(
+        'blocks SSRF targets, normalizes schemeless URLs, and ranks hero campus photos',
+        () {
+      expect(
+          ScholarshipPageImageParser.isSafePublicHttpUrl(
+              'http://127.0.0.1:8787'),
+          isFalse);
+      expect(
+          ScholarshipPageImageParser.isSafePublicHttpUrl(
+              'http://169.254.169.254/latest/meta-data/'),
+          isFalse);
+      expect(
+          ScholarshipPageImageParser.isSafePublicHttpUrl(
+              'http://10.0.0.1/admin'),
+          isFalse);
+      expect(ScholarshipPageImageParser.isSafePublicHttpUrl('http://[::1]/'),
+          isFalse);
+      expect(
+          ScholarshipPageImageParser.isSafePublicHttpUrl(
+              'http://localhost/foo'),
+          isFalse);
+      expect(
+        ScholarshipPageImageParser.normalizePublicHttpUrl(
+            'si.se/en/apply/scholarships/'),
+        'https://si.se/en/apply/scholarships/',
+      );
+
+      const html = '''
+        <html>
+          <head>
+            <meta content="/assets/brand-logo.svg" property="og:image" />
+            <meta content="https://si.se/uploads/swedish-campus-hero.jpg" property="og:image" />
+            <meta content="/images/favicon.png" name="twitter:image" />
+          </head>
+          <body>
+            <img src="/icons/small-flag.png" width="32" height="24" alt="flag" />
+            <img src="/photos/student-quad-building.jpg" width="900" height="600" alt="Campus hall" />
+          </body>
+        </html>
+      ''';
+      final candidates = ScholarshipPageImageParser.extractCandidateImageUrls(
+        html,
+        'https://si.se/en/apply/scholarships/',
+      );
+      expect(candidates.first, 'https://si.se/uploads/swedish-campus-hero.jpg');
+      expect(candidates,
+          contains('https://si.se/photos/student-quad-building.jpg'));
+      expect(
+        candidates.any((u) =>
+            u.contains('logo') || u.contains('favicon') || u.contains('flag')),
+        isFalse,
+      );
+    });
+
+    test(
+        'resolves thumbnail via Worker proxy first, then direct HTML, then Wikimedia fallback',
+        () async {
+      // Tier 1: Worker proxy `resolveThumbnail`
+      String? capturedAction;
+      String? capturedAuth;
+      final proxyClient = MockClient((request) async {
+        capturedAuth = request.headers['authorization'];
+        final body = jsonDecode(request.body) as Map<String, dynamic>;
+        capturedAction = body['action'] as String?;
+        return http.Response(
+          jsonEncode({
+            'ok': true,
+            'source': 'webpage',
+            'imageUrl': 'https://si.se/uploads/si-hero.jpg',
+            'candidates': ['https://si.se/uploads/si-hero.jpg'],
+          }),
+          200,
+        );
+      });
+      final proxyResolver = HttpScholarshipThumbnailResolver(
+        httpClient: proxyClient,
+        geminiProxyUrl: 'https://scholarbird-gemini-proxy.example.workers.dev',
+        idTokenProvider: ({bool forceRefresh = false}) async => 'jwt-token',
+      );
+      final proxyResult = await proxyResolver.resolveThumbnail(
+        officialUrl: 'https://si.se/en/apply/scholarships/',
+        university: 'Swedish Institute',
+      );
+      expect(capturedAction, 'resolveThumbnail');
+      expect(capturedAuth, 'Bearer jwt-token');
+      expect(proxyResult?.imageUrl, 'https://si.se/uploads/si-hero.jpg');
+      expect(proxyResult?.source, 'webpage');
+
+      // Tier 2: Direct HTML page fetch when no proxy is configured
+      final directClient = MockClient((request) async {
+        if (request.url.host == 'university.example.edu') {
+          return http.Response(
+            '<html><head><meta property="og:image" content="https://university.example.edu/hero-campus.jpg"></head></html>',
+            200,
+            headers: {'content-type': 'text/html; charset=utf-8'},
+          );
+        }
+        return http.Response('not found', 404);
+      });
+      final directResolver = HttpScholarshipThumbnailResolver(
+        httpClient: directClient,
+        geminiProxyUrl: '',
+      );
+      final directResult = await directResolver.resolveThumbnail(
+        officialUrl: 'university.example.edu/scholarships',
+        university: 'Example University',
+      );
+      expect(directResult?.source, 'webpage');
+      expect(directResult?.imageUrl,
+          'https://university.example.edu/hero-campus.jpg');
+
+      // Tier 3: Wikimedia campus fallback when target webpage lacks raster image
+      final wikiClient = MockClient((request) async {
+        if (request.url.host == 'en.wikipedia.org') {
+          return http.Response(
+            jsonEncode({
+              'query': {
+                'pages': {
+                  '42': {
+                    'index': 0,
+                    'title': 'KTH Royal Institute of Technology',
+                    'thumbnail': {
+                      'source':
+                          'https://upload.wikimedia.org/wikipedia/commons/kth_courtyard.jpg',
+                      'width': 1200,
+                    },
+                  },
+                },
+              },
+            }),
+            200,
+          );
+        }
+        return http.Response('<html><body>No image</body></html>', 200,
+            headers: {'content-type': 'text/html'});
+      });
+      final wikiResolver = HttpScholarshipThumbnailResolver(
+        httpClient: wikiClient,
+        geminiProxyUrl: '',
+      );
+      final wikiResult = await wikiResolver.resolveThumbnail(
+        officialUrl: 'https://text-only.example.edu/notice',
+        university: 'KTH Royal Institute of Technology',
+        country: 'Sweden',
+      );
+      expect(wikiResult?.source, 'wikimedia');
+      expect(
+        wikiResult?.imageUrl,
+        'https://upload.wikimedia.org/wikipedia/commons/kth_courtyard.jpg',
+      );
+    });
+
+    test(
+        'CloudAiRepository never calls Firebase aiGenerate in debug or release, auto-probes localhost:8787 on debug web, and checks Worker health',
+        () async {
+      Uri? hitUri;
+      final localProxyClient = MockClient((request) async {
+        hitUri = request.url;
+        return http.Response(
+          jsonEncode({
+            'ok': true,
+            'text': 'From local dev proxy',
+            'model': 'gemini-3.5-flash-lite'
+          }),
+          200,
+        );
+      });
+      final spyGw = _SpyFunctionsGateway();
+      final localhostRepo = CloudAiRepository(
+        functionsGateway: spyGw,
+        httpClient: localProxyClient,
+        geminiProxyUrl: '',
+        idTokenProvider: ({bool forceRefresh = false}) async => 'tok-123',
+        releaseModeOverrideForTesting: false,
+        debugLocalhostWebOverrideForTesting: true,
+      );
+      final text = await localhostRepo.generateRaw('Extract details');
+      expect(hitUri.toString(), 'http://127.0.0.1:8787');
+      expect(text, 'From local dev proxy');
+      expect(spyGw.callCount, equals(0));
+
+      // Without GEMINI_PROXY_URL or dev key in non-web debug mode, must NOT call aiGenerate.
+      final unconfiguredDebugRepo = CloudAiRepository(
+        functionsGateway: spyGw,
+        geminiProxyUrl: '',
+        releaseModeOverrideForTesting: false,
+        debugLocalhostWebOverrideForTesting: false,
+      );
+      expect(await unconfiguredDebugRepo.isConfigured(), isFalse);
+      await expectLater(
+        () => unconfiguredDebugRepo.generateRaw('Extract details'),
+        throwsA(
+          isA<AppException>().having(
+            (e) => e.message,
+            'message',
+            contains('GEMINI_PROXY_URL is missing'),
+          ),
+        ),
+      );
+      expect(spyGw.callCount, equals(0));
+
+      // Verify ScholarBirdChatService sends native systemInstruction + prompt cleanly.
+      String? capturedSystemInstruction;
+      final chatClient = MockClient.streaming((request, bodyStream) async {
+        final bytes =
+            await bodyStream.fold<List<int>>(<int>[], (a, b) => a..addAll(b));
+        final decoded = jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
+        capturedSystemInstruction = decoded['systemInstruction'] as String?;
+        return http.StreamedResponse(
+          Stream<List<int>>.fromIterable([
+            utf8.encode(
+                'data: {"text":"Chevening fits!","model":"gemini-3.5-flash-lite"}\n\n'),
+            utf8.encode('data: [DONE]\n\n'),
+          ]),
+          200,
+          headers: const <String, String>{'content-type': 'text/event-stream'},
+        );
+      });
+      final chatRepo = CloudAiRepository(
+        httpClient: chatClient,
+        geminiProxyUrl: 'https://scholarbird-gemini-proxy.example.workers.dev',
+        idTokenProvider: ({bool forceRefresh = false}) async => 'jwt-chat',
+      );
+      final chatService = ScholarBirdChatService(aiRepository: chatRepo);
+      final chunks = await chatService
+          .streamReply(
+            context: ScholarBirdChatContext.fromDomain(),
+            history: const <ChatMessage>[],
+            userMessage: 'Am I eligible for Chevening?',
+          )
+          .toList();
+      expect(chunks, equals(<String>['Chevening fits!']));
+      expect(capturedSystemInstruction, contains('REFUSAL & SAFETY POLICY'));
     });
   });
 }

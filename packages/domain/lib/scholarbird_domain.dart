@@ -17,6 +17,8 @@ export 'repositories/repositories.dart';
 export 'services/ai_chat_prompt_service.dart';
 export 'services/entitlement_policy.dart';
 export 'services/moderation_domain_service.dart';
+export 'services/scholarbird_chat_service.dart';
 export 'services/scholarship_filter_service.dart';
 export 'services/scholarship_flyer_ai_service.dart';
+export 'services/scholarship_page_image_parser.dart';
 export 'usecases/usecases.dart';
